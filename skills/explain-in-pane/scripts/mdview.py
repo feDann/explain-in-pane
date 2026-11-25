@@ -412,8 +412,11 @@ def _cells(s):
     return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", s)]
 
 
-def d_table(cv, b, x, y, width, notes):
-    warn = _warner(notes, b.line)
+TABLE_GAP = 3
+
+
+def table_parts(b, warn):
+    """(header cells or None, body cells, right-aligned columns); cells are styled characters."""
     rows = [_cells(r) for _, r in b.rows]
     head = None
     if len(rows) >= 2 and all(_SEP.match(c) for c in rows[1] if c):
@@ -422,18 +425,29 @@ def d_table(cv, b, x, y, width, notes):
     pad = lambda r: r + [""] * (ncol - len(r))  # noqa: E731
     hs = [inline(c, MUTED, True, warn) for c in pad(head)] if head else None
     cs = [[inline(c, FG, False, warn) for c in pad(r)] for r in rows]
-    nat = [max([len(hs[j]) if hs else 0] + [len(r[j]) for r in cs]) for j in range(ncol)]
     right = [bool(cs) and all(_NUM.fullmatch(plain(r[j]).strip()) or not plain(r[j]).strip()
                               for r in cs) and any(plain(r[j]).strip() for r in cs)
              for j in range(ncol)]
-    G = 3
-    widths = list(nat)
-    while sum(widths) + G * (ncol - 1) > width:
+    return hs, cs, right
+
+
+def table_widths(hs, cs, width):
+    """Column widths that fit `width` columns, or None when the table has to stack."""
+    ncol = len(cs[0]) if cs else len(hs)
+    widths = [max([len(hs[j]) if hs else 0] + [len(r[j]) for r in cs]) for j in range(ncol)]
+    while sum(widths) + TABLE_GAP * (ncol - 1) > width:
         j = max(range(ncol), key=lambda k: widths[k])
         if widths[j] <= 12:
             break
         widths[j] -= 1
-    if sum(widths) + G * (ncol - 1) > width:
+    return None if sum(widths) + TABLE_GAP * (ncol - 1) > width else widths
+
+
+def d_table(cv, b, x, y, width, notes):
+    hs, cs, right = table_parts(b, _warner(notes, b.line))
+    ncol, G = len(right), TABLE_GAP
+    widths = table_widths(hs, cs, width)
+    if widths is None:
         cv.degraded += 1
         return _table_stacked(cv, x, y, width, hs, cs)
     xs = [x]
@@ -1320,7 +1334,8 @@ def _panels_at(b, width, side):
     return pw, drawn, notes, degraded
 
 
-def d_panels(cv, b, x, y, width, notes):
+def panels_layout(b, width):
+    """Side by side or stacked, for `width` columns: (side, panel width, drawn, notes)."""
     n = len(b.panels)
     side = n > 1 and (width - 2 * (n - 1)) // n >= 34
     pw, drawn, local, degraded = _panels_at(b, width, side)
@@ -1329,6 +1344,11 @@ def d_panels(cv, b, x, y, width, notes):
         if (len(set(alt[2])), alt[3]) < (len(set(local)), degraded):
             side = False
             pw, drawn, local, degraded = alt
+    return side, pw, drawn, local
+
+
+def d_panels(cv, b, x, y, width, notes):
+    side, pw, drawn, local = panels_layout(b, width)
     notes.extend(local)
     H = max(h for _, _, h in drawn)
     for i, (title, sub, h) in enumerate(drawn):

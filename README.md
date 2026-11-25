@@ -129,6 +129,10 @@ The full format is in [`SKILL.md`](skills/explain-in-pane/SKILL.md), and [`examp
 
 `h` / `l` previous and next page, `j` / `k` scroll, `gg` / `G` top and bottom, `q` quit and close the pane. The wheel scrolls, and `◀` / `▶` in the footer change page. The full list is in [`references/textkit.md`](skills/explain-in-pane/references/textkit.md).
 
+## Experimental: a PixelGUI renderer
+
+Press `r` in the pane to draw the same pages with [PixelGUI](https://pixelgui.com) and the kitty graphics protocol: titles, headings, captions and tables get real type sizes in Inter, and the diagrams keep their layout but draw their lines and bars as vector strokes. `r` again goes back, on the same page, and the choice is remembered in `~/.config/explain-in-pane/renderer`. You can also ask the agent to switch. It needs Node and `npm install` in [`skills/explain-in-pane/pixel`](skills/explain-in-pane/pixel), about 330 MB, and redraws are slower: about 110 ms on resize against 5 ms. Details are in [`references/textkit.md`](skills/explain-in-pane/references/textkit.md).
+
 ## License
 
 [MIT](LICENSE).

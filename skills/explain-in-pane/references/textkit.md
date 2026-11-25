@@ -6,6 +6,7 @@
 - The viewer
 - The gallery and the pane
 - Custom drawings in Python
+- The PixelGUI renderer (experimental)
 - herdr gotchas
 
 ## The scripts
@@ -14,7 +15,10 @@
 |---|---|
 | `show.py` | Reads Markdown pages (stdin or `.md` files) or `.py` drawings, lays each out at 80, 120 and 200 columns, then hands them to the viewer. `--plain [--cols N,M]` prints them as text instead. |
 | `mdview.py` | The Markdown layout engine. `mdview.py FILE.md --cols 80,120` prints the pages as plain text with their warnings. |
-| `viewer.py` | Runs in the explain pane until it is closed and draws the focused page at the pane's size. |
+| `pane.py` | What `show.py` runs in the explain pane: it starts the remembered viewer and the other one when `r` is pressed. |
+| `viewer.py` | The cells viewer. Draws the focused page at the pane's size until the pane is closed. |
+| `renderer.py` | The remembered renderer (`cells` or `pixel`) and how to start each viewer. |
+| `pixelbridge.py` | Lays pages out for the PixelGUI viewer, `pixel/viewer.js`. |
 | `textkit.py` | The drawing layer under both: `Canvas`, boxes, arrows, bars, `Raster`. |
 | `session-start.sh` | A session-start hook. Inside herdr it tells the agent that the pane is available. |
 | `example.md` | Every Markdown block, on three pages. |
@@ -36,6 +40,7 @@ Keys, once the pane has focus (nvim style; a count repeats a motion):
 | `Ctrl-f` / `Ctrl-b` | a page |
 | `gg` / `G`, `[N]G` | top / bottom, line N |
 | `q` | quit; herdr closes the pane, and the next `show.py` opens a new one with only its pages |
+| `r` | switch between the cells and the PixelGUI viewer, on the same page; the choice is remembered |
 
 Arrow keys, PgUp/PgDn and Home/End work too. Mouse: a click on `◀` or `▶` in the footer,
 the wheel scrolls (where herdr passes the mouse through). A page that fails to draw shows
@@ -51,13 +56,15 @@ $TMPDIR/explain-in-pane/<pane id>/
   <title slug>.md   one Markdown page each      order   names, oldest first
   <name>.py         a custom drawing            focus   "<name> <token>" request
   pane              the explain pane's id       shown   "<token> ok|error ..." answer
+  pane.pid          pane.py while it runs       renderer   the viewer on screen
+  switch, resume    written on `r`: the viewer to start, and the page to open on
   viewer.pid
 ```
 
 A page is named after its `# Title`, so the same title replaces it in place. The explain pane
 is found by the id in `pane`, and only if it is still in the agent pane's tab; otherwise
 `show.py` splits the agent pane to the right (ratio 0.5, `--no-focus`), labels the new pane
-`explain` and starts the viewer. Whenever it starts a viewer, it first empties the gallery,
+`explain` and starts `pane.py` there. Whenever it opens a pane, it first empties the gallery,
 so a reopened pane holds only the pages of the new call. Each agent session gets its own
 gallery and pane.
 
@@ -114,6 +121,30 @@ and keep shapes few and large.
 Colours: `FG`, `MUTED`, `GREY`, `PANEL`, `RED`, `GREEN`, `ORANGE`, `CYAN`, `YELLOW`, `LIME`,
 `PURPLE`, `BLUE_FILL`, `PURPLE_FILL`, `CELL`, `PALETTE`. `ink(fill)` picks readable text for a
 fill; `blend(base, top, a)` mixes two.
+
+## The PixelGUI renderer (experimental)
+
+A second viewer, `pixel/viewer.js`, draws the same pages with [PixelGUI](https://pixelgui.com)
+instead of coloured characters: the page title, `##` headings, captions, notes and tables get
+real type sizes and weights in Inter. Flows, sequences, trees and bars keep the layout mdview
+gives them at the terminal's cell size, but their lines, arrowheads and bars are drawn as vector
+strokes and rectangles, so they run straight across rows; only their labels are monospace text.
+`scripts/pixelbridge.py` lays the pages out for it and answers in JSON lines.
+
+Choosing it:
+
+- `r` in the pane swaps the viewer in place, on the same page, both ways.
+- `show.py --renderer pixel` (or `cells`) does the same from the agent's side: an open pane
+  swaps, a closed one opens with it.
+- Both remember the choice in `$XDG_CONFIG_HOME/explain-in-pane/renderer` (`~/.config/...`), so
+  every pane opened after uses it. With no file, or no PixelGUI install, it is cells.
+
+It needs Node, `npm install` in `pixel/` (about 330 MB, with a patched Electron), and a
+terminal with the kitty graphics protocol (Ghostty, kitty, WezTerm). Inside herdr it works
+through herdr. It starts in under 2 s and uses about 370 MB while open. Without the install,
+`r` says so in the footer and `--renderer pixel` draws with cells and warns. `herdr pane read`
+sees nothing in this pane: the page is an image, so check the layout with `--plain`. Its log is
+`~/.local/state/pixel/logs/explain-in-pane-pixel.stderr.log`.
 
 ## herdr gotchas
 

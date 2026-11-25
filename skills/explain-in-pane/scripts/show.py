@@ -5,6 +5,9 @@ Usage:
   show.py <<'EOF'              Markdown pages from stdin, each starting with '# Title' (SKILL.md)
   show.py FILE.md|FILE.py ...  pages from files; a .py file is a textkit diagram (render(cols, rows))
   show.py --plain [--cols N,M] [FILE ...]   print the pages as plain text; herdr not needed
+  show.py --renderer cells|pixel ...   draw with this viewer from now on: it is remembered
+                               (renderer.py), and an open pane switches to it. pixel is the
+                               experimental PixelGUI viewer in ../pixel (npm install there).
 
 A page whose title is already in the pane replaces it where it is; the first page given is
 shown. Once the pane is closed its pages are forgotten: the next call opens a new pane with
@@ -13,15 +16,15 @@ only the pages it gives. Prints nothing on success, except layout warnings worth
 The session is the herdr pane this runs from ($HERDR_PANE_ID). Its gallery is
 $TMPDIR/explain-in-pane/<pane id>/ and remembers the explain pane by id, so a pane of the
 same name elsewhere is never touched. With no explain pane in the agent pane's tab, it splits
-the agent pane to the right (half, focus stays) and starts viewer.py there.
+the agent pane to the right (half, focus stays) and starts pane.py there, which runs the
+remembered viewer and swaps it when `r` is pressed in the pane.
 
 Exit: 0 shown | 2 usage | 3 not inside herdr | 5 a page cannot be drawn (nothing shown)
-      6 the viewer did not draw within 10 s
+      6 the viewer did not draw within 10 s (20 s for PixelGUI)
 """
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 import time
@@ -31,6 +34,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import mdview  # noqa: E402
+import renderer as rd  # noqa: E402
 import textkit as tk  # noqa: E402
 
 WIDTHS = (80, 120, 200)          # every page is laid out at these widths before it is shown
@@ -110,27 +114,45 @@ def write(path, content):
     os.replace(tmp, path)
 
 
-def viewer_alive(g):
+def pane_alive(g):
+    """Whether pane.py still runs for gallery `g`: the pane is open and its pages are on show."""
     try:
-        with open(os.path.join(g, "viewer.pid")) as f:
+        with open(os.path.join(g, "pane.pid")) as f:
             pid = f.read().strip()
-        r = subprocess.run(["ps", "-p", pid, "-o", "command="], capture_output=True, text=True)
-        return f"viewer.py {g}" in r.stdout
+        r = subprocess.run(["ps", "-ww", "-p", pid, "-o", "command="], capture_output=True,
+                           text=True)
+        return f"pane.py {g}" in r.stdout
     except (FileNotFoundError, ValueError):
         return False
+
+
+def on_screen(g):
+    """The renderer pane.py runs now."""
+    try:
+        with open(os.path.join(g, "renderer")) as f:
+            return f.read().strip()
+    except FileNotFoundError:
+        return ""
 
 
 def clear(g):
     """Forget the pages of earlier explanations, so a new viewer shows only the new ones."""
     for name in os.listdir(g):
-        if name == "order" or name.endswith((".md", ".py")):
+        if name in ("order", "resume", "switch") or name.endswith((".md", ".py")):
             os.remove(os.path.join(g, name))
 
 
-def show(items):
+def gallery():
+    me = re.sub(r"[^A-Za-z0-9_-]", "_", os.environ["HERDR_PANE_ID"])
+    return os.path.join(os.environ.get("TMPDIR", "/tmp").rstrip("/") or "/tmp", "explain-in-pane",
+                        me)
+
+
+def show(items, renderer, switch=False):
+    """Hand the pages to the pane's viewer, opening the pane with `renderer` when it is closed.
+    With `switch`, an open pane that runs the other renderer is told to swap (`r`)."""
     me = os.environ["HERDR_PANE_ID"]
-    g = os.path.join(os.environ.get("TMPDIR", "/tmp").rstrip("/") or "/tmp", "explain-in-pane",
-                     re.sub(r"[^A-Za-z0-9_-]", "_", me))
+    g = gallery()
     os.makedirs(g, exist_ok=True)
 
     my_tab = tab_of(me)
@@ -141,7 +163,8 @@ def show(items):
         pane = ""
     if pane and (my_tab is None or tab_of(pane) != my_tab):
         pane = ""
-    if not pane or not viewer_alive(g):     # the pane was closed: start from these pages only
+    alive = bool(pane) and pane_alive(g)
+    if not alive:                         # the pane was closed: start from these pages only
         clear(g)
 
     try:
@@ -166,17 +189,20 @@ def show(items):
         except RuntimeError:
             pass
         write(os.path.join(g, "pane"), pane + "\n")
-        try:
-            os.remove(os.path.join(g, "viewer.pid"))
-        except FileNotFoundError:
-            pass
 
+    if alive and switch and on_screen(g) not in ("", renderer):
+        # The viewer swaps itself (`r`). Ask for the page only once pane.py runs the new one,
+        # so the old viewer never starts on a request it would quit in the middle of.
+        herdr("pane", "send-keys", pane, "r")
+        until = time.time() + 5
+        while on_screen(g) != renderer and time.time() < until:
+            time.sleep(0.03)
     token = f"{os.getpid()}-{time.time_ns()}"
     write(os.path.join(g, "focus"), f"{items[0][0]} {token}\n")
-    if not viewer_alive(g):
-        herdr("pane", "run", pane, f"exec python3 {shlex.quote(os.path.join(HERE, 'viewer.py'))} "
-                                   f"{shlex.quote(g)}")
-    deadline = time.time() + 10
+    if not alive:
+        herdr("pane", "run", pane, rd.pane_command(renderer, g))
+    slow = "pixel" in (renderer, on_screen(g))
+    deadline = time.time() + (20 if slow else 10)     # Electron starts slower
     while time.time() < deadline:
         try:
             with open(os.path.join(g, "shown")) as f:
@@ -190,18 +216,21 @@ def show(items):
             print(f"viewer: {status}", file=sys.stderr)
             return 5
         time.sleep(0.03)
-    print(f"the viewer in pane {pane} did not draw {items[0][0]} within 10 s", file=sys.stderr)
+    print(f"the viewer in pane {pane} did not draw {items[0][0]} within {20 if slow else 10} s",
+          file=sys.stderr)
     return 6
 
 
 def main(argv):
-    plain, widths, files = False, [100], []
+    plain, widths, files, renderer = False, [100], [], None
     it = iter(argv)
     for a in it:
         if a == "--plain":
             plain = True
         elif a == "--cols":
             widths = [int(c) for c in next(it, "100").split(",")]
+        elif a == "--renderer":
+            renderer = next(it, "")
         elif a in ("-h", "--help"):
             print(__doc__.strip())
             return 0
@@ -210,6 +239,10 @@ def main(argv):
             return 2
         else:
             files.append(a)
+    if renderer is not None and renderer not in rd.RENDERERS:
+        print(f"--renderer is one of {', '.join(rd.RENDERERS)}, not {renderer!r}",
+              file=sys.stderr)
+        return 2
     text = None
     if not files or "-" in files:
         if sys.stdin.isatty():
@@ -243,10 +276,19 @@ def main(argv):
         print("not inside herdr: answer in text, or print the drawing with show.py --plain",
               file=sys.stderr)
         return 3
+    switch = renderer is not None
+    if renderer is None:
+        renderer = rd.saved()
+    elif not rd.available(renderer):
+        warnings.append(f"the pixel renderer is not installed (npm install in {rd.PIXEL_DIR}): "
+                        f"drawn with cells")
+        renderer = "cells"
+    else:
+        rd.save(renderer)
     titles = [t for _, t, *_ in items if t]
     dup = sorted({t for t in titles if titles.count(t) > 1})
     warnings += [f"two pages are titled {t!r}: the last one is kept" for t in dup]
-    code = show(items)
+    code = show(items, renderer, switch)
     if warnings and code == 0:
         print("shown, with layout warnings:\n" + "\n".join("  " + w for w in warnings),
               file=sys.stderr)

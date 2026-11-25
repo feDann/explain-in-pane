@@ -9,10 +9,13 @@ diagram) and:
   focus        "<name> <token>": show.py asks for <name>; a new token means a new request
   shown        "<token> ok" or "<token> error <message>", written once the request is drawn
   viewer.pid   this process while it runs
+  switch, resume   written on `r`: pane.py starts the PixelGUI viewer, which opens on the page
+               in `resume` (pixel/viewer.js does the same the other way)
 
 Keys (nvim style): h/l previous/next page, [N]gt go to page N, gt/gT next/previous,
 j/k or Ctrl-e/Ctrl-y one line, Ctrl-d/Ctrl-u half a page, Ctrl-f/Ctrl-b a page,
-gg/G top/bottom, [N]G line N, a count before a motion repeats it, q quits (the pane closes).
+gg/G top/bottom, [N]G line N, a count before a motion repeats it, q quits (the pane closes),
+r switches to the PixelGUI viewer (in a pane pane.py runs; the choice is remembered).
 Mouse: click the arrows in the footer; the wheel scrolls.
 """
 import os
@@ -25,6 +28,7 @@ import traceback
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import mdview  # noqa: E402
+import renderer as rd  # noqa: E402
 import textkit as tk  # noqa: E402
 
 POLL = 0.1           # seconds between looks at the gallery
@@ -48,6 +52,8 @@ class Viewer:
         self.buttons = []             # (x0, x1, action) on the footer row, 1-based columns
         self.size = (0, 0)
         self.drawn = None
+        self.note = None              # a footer message until the next key
+        self.resume_to = None         # the page to open on after a swap from the other viewer
 
     # -- gallery ---------------------------------------------------------------------------
     def p(self, name):
@@ -78,6 +84,46 @@ class Viewer:
 
     def current(self):
         return self.names[self.idx] if self.names else None
+
+    # -- swapping renderers ----------------------------------------------------------------
+    def load_resume(self):
+        """Before the first poll: the page the other viewer was on, unless show.py has asked
+        for another page since."""
+        try:
+            with open(self.p("resume")) as f:
+                lines = f.read().split("\n")
+            os.remove(self.p("resume"))
+        except FileNotFoundError:
+            return
+        try:
+            with open(self.p("focus")) as f:
+                focus = f.read().strip()
+        except FileNotFoundError:
+            focus = ""
+        if len(lines) > 1 and lines[1] and lines[1] == focus:
+            self.request = focus              # drawn already, before the swap
+            self.resume_to = lines[0]
+
+    def apply_resume(self):
+        if self.resume_to in self.names:
+            self.idx = self.names.index(self.resume_to)
+        self.resume_to = None
+
+    def swap(self):
+        """`r`: ask pane.py for the PixelGUI viewer, on this page. Returns False to quit."""
+        if os.environ.get("EXPLAIN_PANE_SUPERVISED") != "1":
+            self.note = "r switches the renderer only in a pane that show.py opened"
+            return True
+        if not rd.available("pixel"):
+            self.note = f"PixelGUI is not installed: npm install in {rd.PIXEL_DIR}"
+            return True
+        for name, text in (("resume", f"{self.current() or ''}\n{self.request or ''}\n"),
+                           ("switch", "pixel\n")):
+            tmp = self.p(f".{name}.tmp")
+            with open(tmp, "w") as f:
+                f.write(text)
+            os.replace(tmp, self.p(name))
+        return False
 
     # -- drawing -----------------------------------------------------------------------
     def render(self, name, cols, rows):
@@ -154,11 +200,19 @@ class Viewer:
             where = "bot"
         else:
             where = f"{100 * top // max(1, total - view)}%"
-        hint = "h/l page · j/k scroll · q quit"
-        right = f"  {hint}   {where} " if cols >= 70 else f"  {where} "
+        swap = ("r pixel · " if os.environ.get("EXPLAIN_PANE_SUPERVISED") == "1"
+                and rd.available("pixel") else "")
         left = [(" ◀ ", "prev", FOOT_KEY, True), (f" {pos} ", None, FOOT_FG, False),
                 (" ▶ ", "next", FOOT_KEY, True), ("  ", None, FOOT_FG, False)]
-        room = max(0, cols - sum(len(t) for t, *_ in left) - len(right))
+        fixed = sum(len(t) for t, *_ in left)
+        # the full hint, then only r and q, then none, keeping room for the title
+        hints = [self.note] if self.note else [f"h/l page · j/k scroll · {swap}q quit",
+                                               f"{swap}q quit" if swap else "", ""]
+        for hint in hints:
+            right = f"  {hint}   {where} " if hint else f"  {where} "
+            if cols - fixed - len(right) >= min(len(title), 16):
+                break
+        room = max(0, cols - fixed - len(right))
         name = (title[:max(0, room - 1)] + "…") if len(title) > room else title
         parts = left + [(name.ljust(room), None, FOOT_FG, True), (right, None, FOOT_DIM, False)]
         self.buttons, x, out = [], 1, []
@@ -183,6 +237,7 @@ class Viewer:
     def key(self, ch):
         """One key, vim style. Returns False to quit."""
         view = max(1, self.size[1] - 1)
+        self.note = None
         if ch.isdigit() and (ch != "0" or self.count):
             self.count += ch
             return True
@@ -222,6 +277,8 @@ class Viewer:
             self.top[self.current()] = 10 ** 9
         elif ch == "q":
             return False
+        elif ch == "r":
+            return self.swap()
         return True
 
     def mouse(self, b, x, y, press):
@@ -300,7 +357,9 @@ def main():
     # alternate screen, no wrap, hidden cursor, mouse buttons in SGR form
     sys.stdout.write("\x1b[?1049h\x1b[?7l\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[2J")
     try:
+        v.load_resume()
         v.poll()
+        v.apply_resume()
         v.frame()
         while True:
             ready, _, _ = select.select([fd, wake_r], [], [], POLL)
