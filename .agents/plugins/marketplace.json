@@ -1,0 +1,12 @@
+{
+  "name": "explain-in-pane",
+  "interface": { "displayName": "Explain in Pane" },
+  "plugins": [
+    {
+      "name": "explain-in-pane",
+      "source": { "source": "local", "path": "./skills" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

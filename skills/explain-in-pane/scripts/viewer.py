@@ -8,13 +8,20 @@ diagram) and:
   order        one file name per line, oldest first (show.py appends)
   focus        "<name> <token>": show.py asks for <name>; a new token means a new request
   shown        "<token> ok" or "<token> error <message>", written once the request is drawn
-  viewer.pid   this process while it runs
+  switch, resume   written on `r`, then the viewer quits: pane.py starts the next renderer's
+               viewer, which opens on the page in `resume`
+The protocol, which every viewer follows, is in references/viewers.md.
 
 Keys (nvim style): h/l previous/next page, [N]gt go to page N, gt/gT next/previous,
 j/k or Ctrl-e/Ctrl-y one line, Ctrl-d/Ctrl-u half a page, Ctrl-f/Ctrl-b a page,
-gg/G top/bottom, [N]G line N, a count before a motion repeats it, q quits (the pane closes).
+gg/G top/bottom, [N]G line N, a count before a motion repeats it, q quits (the pane closes),
+r switches to the renderer in $EXPLAIN_PANE_NEXT, which pane.py sets (the choice is remembered).
 Mouse: click the arrows in the footer; the wheel scrolls.
+
+The colours are the user's [colors] in config.ini: when the file changes, the viewer imports
+textkit and mdview again and redraws.
 """
+import importlib
 import os
 import select
 import signal
@@ -24,11 +31,16 @@ import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import config  # noqa: E402
 import mdview  # noqa: E402
 import textkit as tk  # noqa: E402
 
-POLL = 0.1           # seconds between looks at the gallery
-FOOT_BG, FOOT_FG, FOOT_DIM, FOOT_KEY = "#2a2c35", tk.FG, "#8a8f99", tk.CYAN
+POLL = 0.1           # seconds between looks at the gallery and config.ini
+
+
+def next_renderer():
+    """What `r` swaps to: a name, "" when no other renderer is installed, None outside pane.py."""
+    return os.environ.get("EXPLAIN_PANE_NEXT")
 
 
 def sgr(fg, bg, bold=False):
@@ -48,6 +60,8 @@ class Viewer:
         self.buttons = []             # (x0, x1, action) on the footer row, 1-based columns
         self.size = (0, 0)
         self.drawn = None
+        self.note = None              # a footer message until the next key
+        self.resume_to = None         # the page to open on after a swap from another viewer
 
     # -- gallery ---------------------------------------------------------------------------
     def p(self, name):
@@ -78,6 +92,53 @@ class Viewer:
 
     def current(self):
         return self.names[self.idx] if self.names else None
+
+    def reload(self):
+        """config.ini changed: draw with its colours from now on."""
+        importlib.reload(tk)
+        importlib.reload(mdview)
+        self.cache.clear()
+
+    # -- swapping renderers ----------------------------------------------------------------
+    def load_resume(self):
+        """Before the first poll: the page the other viewer was on, unless show.py has asked
+        for another page since."""
+        try:
+            with open(self.p("resume")) as f:
+                lines = f.read().split("\n")
+            os.remove(self.p("resume"))
+        except FileNotFoundError:
+            return
+        try:
+            with open(self.p("focus")) as f:
+                focus = f.read().strip()
+        except FileNotFoundError:
+            focus = ""
+        if len(lines) > 1 and lines[1] and lines[1] == focus:
+            self.request = focus              # drawn already, before the swap
+            self.resume_to = lines[0]
+
+    def apply_resume(self):
+        if self.resume_to in self.names:
+            self.idx = self.names.index(self.resume_to)
+        self.resume_to = None
+
+    def swap(self):
+        """`r`: ask pane.py for the next renderer, on this page. Returns False to quit."""
+        nxt = next_renderer()
+        if nxt is None:
+            self.note = "r switches the renderer only in a pane that show.py opened"
+            return True
+        if not nxt:
+            self.note = "no other renderer is installed"
+            return True
+        for name, text in (("resume", f"{self.current() or ''}\n{self.request or ''}\n"),
+                           ("switch", "next\n")):
+            tmp = self.p(f".{name}.tmp")
+            with open(tmp, "w") as f:
+                f.write(text)
+            os.replace(tmp, self.p(name))
+        return False
 
     # -- drawing -----------------------------------------------------------------------
     def render(self, name, cols, rows):
@@ -154,19 +215,27 @@ class Viewer:
             where = "bot"
         else:
             where = f"{100 * top // max(1, total - view)}%"
-        hint = "h/l page · j/k scroll · q quit"
-        right = f"  {hint}   {where} " if cols >= 70 else f"  {where} "
-        left = [(" ◀ ", "prev", FOOT_KEY, True), (f" {pos} ", None, FOOT_FG, False),
-                (" ▶ ", "next", FOOT_KEY, True), ("  ", None, FOOT_FG, False)]
-        room = max(0, cols - sum(len(t) for t, *_ in left) - len(right))
+        swap = f"r {next_renderer()} · " if next_renderer() else ""
+        bg, fg, dim, key = tk.PANEL, tk.FG, tk.blend(tk.MUTED, tk.GREY, 0.5), tk.ACCENT
+        left = [(" ◀ ", "prev", key, True), (f" {pos} ", None, fg, False),
+                (" ▶ ", "next", key, True), ("  ", None, fg, False)]
+        fixed = sum(len(t) for t, *_ in left)
+        # the full hint, then only r and q, then none, keeping room for the title
+        hints = [self.note] if self.note else [f"h/l page · j/k scroll · {swap}q quit",
+                                               f"{swap}q quit" if swap else "", ""]
+        for hint in hints:
+            right = f"  {hint}   {where} " if hint else f"  {where} "
+            if cols - fixed - len(right) >= min(len(title), 16):
+                break
+        room = max(0, cols - fixed - len(right))
         name = (title[:max(0, room - 1)] + "…") if len(title) > room else title
-        parts = left + [(name.ljust(room), None, FOOT_FG, True), (right, None, FOOT_DIM, False)]
+        parts = left + [(name.ljust(room), None, fg, True), (right, None, dim, False)]
         self.buttons, x, out = [], 1, []
         for text, action, color, bold in parts:      # cut at the pane's right edge
             text = text[:max(0, cols - x + 1)]
             if action and text:
                 self.buttons.append((x, x + len(text) - 1, action))
-            out.append(sgr(color, FOOT_BG, bold) + text)
+            out.append(sgr(color, bg, bold) + text)
             x += len(text)
         return "".join(out) + "\x1b[0m"
 
@@ -183,6 +252,7 @@ class Viewer:
     def key(self, ch):
         """One key, vim style. Returns False to quit."""
         view = max(1, self.size[1] - 1)
+        self.note = None
         if ch.isdigit() and (ch != "0" or self.count):
             self.count += ch
             return True
@@ -222,6 +292,8 @@ class Viewer:
             self.top[self.current()] = 10 ** 9
         elif ch == "q":
             return False
+        elif ch == "r":
+            return self.swap()
         return True
 
     def mouse(self, b, x, y, press):
@@ -275,10 +347,6 @@ def main():
         print(__doc__.strip(), file=sys.stderr)
         return 2
     v = Viewer(os.path.abspath(sys.argv[1]))
-    pidfile = v.p("viewer.pid")
-    with open(pidfile, "w") as f:
-        f.write(f"{os.getpid()}\n")
-
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
     new = termios.tcgetattr(fd)
@@ -299,14 +367,20 @@ def main():
 
     # alternate screen, no wrap, hidden cursor, mouse buttons in SGR form
     sys.stdout.write("\x1b[?1049h\x1b[?7l\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[2J")
+    settings = config.Watch()
     try:
+        v.load_resume()
         v.poll()
+        v.apply_resume()
         v.frame()
         while True:
             ready, _, _ = select.select([fd, wake_r], [], [], POLL)
             redraw = False
             if wake_r in ready:
                 os.read(wake_r, 512)
+                redraw = True
+            if settings.changed():
+                v.reload()
                 redraw = True
             if fd in ready:
                 data = os.read(fd, 1024)
@@ -331,13 +405,6 @@ def main():
             termios.tcsetattr(fd, termios.TCSANOW, old)
         except OSError:
             pass                                     # the pane is already gone
-        try:
-            with open(pidfile) as f:
-                mine = f.read().strip() == str(os.getpid())
-            if mine:                                 # a newer viewer may own the file now
-                os.remove(pidfile)
-        except FileNotFoundError:
-            pass
     return 0
 
 

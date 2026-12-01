@@ -1,0 +1,14 @@
+{
+  "name": "explain-in-pane-pixel",
+  "private": true,
+  "type": "commonjs",
+  "description": "Experimental PixelGUI viewer for the explain pane (r in the pane switches to it)",
+  "dependencies": {
+    "@zenbu-labs/pixel": "^0.3.4",
+    "react": "^18.3.1"
+  },
+  "main": "viewer.js",
+  "scripts": {
+    "start": "pixel viewer.js"
+  }
+}

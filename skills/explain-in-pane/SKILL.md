@@ -138,6 +138,8 @@ Follow-ups:
 - "More detail" on a section: a new page with its own title.
 - "Next", "previous" or "scroll" said to you rather than typed in the pane: `herdr pane send-keys <pane> l`. The pane id command is in the reference.
 - To see what the pane shows: `herdr pane read <pane> --source visible`.
+- "Use the pixel renderer" or "go back to the text one": add `--renderer pixel` or `--renderer cells` to the next `show.py` call. It is remembered, and an open pane switches. The user can also press `r` in the pane.
+- Colours, fonts or sizes of the pane ("a light background", "use Georgia", "bigger text"): edit `config.ini` as the reference's Settings section says (`scripts/config.py --init` first if it does not exist), then run `scripts/config.py` and fix what it reports as not used. The open pane redraws by itself. Change only the keys asked for.
 
 ## When show.py fails
 
@@ -146,6 +148,6 @@ Follow-ups:
 | 2 | usage | Fix the call. |
 | 3 | not inside herdr | Answer in text. For the drawing in a code block, pipe the same Markdown to `show.py --plain --cols 100`. |
 | 5 | nothing was shown: the message names the page and line | Fix that line and run again. |
-| 6 | the viewer did not draw within 10 s | `herdr pane read <pane> --source visible`. If the pane shows a shell, the viewer did not start: run again. |
+| 6 | the viewer did not draw in time (10 s, 20 s for pixel) | `herdr pane read <pane> --source visible`. If the pane shows a shell, the viewer did not start: run again. |
 
 For shapes Markdown cannot express, such as bands between columns, a page can be a Python drawing: see [references/textkit.md](references/textkit.md).

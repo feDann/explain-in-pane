@@ -16,14 +16,14 @@ import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from textkit import (BG, CELL, CYAN, FG, GREEN, GREY, LIME, MUTED, ORANGE,  # noqa: E402
-                     PANEL, PURPLE, RED, YELLOW, Canvas)
+from textkit import (ACCENT, BG, BLUE, CELL, CYAN, DIM, FG, GREEN, GREY, LIME,  # noqa: E402
+                     MUTED, ORANGE, PALETTE, PANEL, PINK, PURPLE, RED, TEAL, YELLOW, Canvas)
 
 COLORS = {"red": RED, "green": GREEN, "orange": ORANGE, "yellow": YELLOW, "cyan": CYAN,
-          "blue": "#a0c4ff", "purple": PURPLE, "lime": LIME, "teal": "#43aa8b",
-          "pink": "#f28482", "grey": GREY, "gray": GREY, "muted": MUTED, "white": FG}
-SERIES = [CYAN, YELLOW, LIME, PURPLE, ORANGE, "#43aa8b", "#f28482", "#a0c4ff"]
-DIM = "#4a4e58"                    # lifelines, rules, the bar beside a note
+          "blue": BLUE, "purple": PURPLE, "lime": LIME, "teal": TEAL, "pink": PINK,
+          "grey": GREY, "gray": GREY, "muted": MUTED, "white": FG}
+SERIES = PALETTE                   # bar segments, in order
+# DIM: lifelines, rules, the bar beside a note. ACCENT: box outlines. Both from config.ini.
 TEXT_W = 110                       # wider panes do not stretch text, bars, panels or sequences
 SLOT_W = 32
 BAR_W = 100
@@ -412,8 +412,11 @@ def _cells(s):
     return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", s)]
 
 
-def d_table(cv, b, x, y, width, notes):
-    warn = _warner(notes, b.line)
+TABLE_GAP = 3
+
+
+def table_parts(b, warn):
+    """(header cells or None, body cells, right-aligned columns); cells are styled characters."""
     rows = [_cells(r) for _, r in b.rows]
     head = None
     if len(rows) >= 2 and all(_SEP.match(c) for c in rows[1] if c):
@@ -422,18 +425,29 @@ def d_table(cv, b, x, y, width, notes):
     pad = lambda r: r + [""] * (ncol - len(r))  # noqa: E731
     hs = [inline(c, MUTED, True, warn) for c in pad(head)] if head else None
     cs = [[inline(c, FG, False, warn) for c in pad(r)] for r in rows]
-    nat = [max([len(hs[j]) if hs else 0] + [len(r[j]) for r in cs]) for j in range(ncol)]
     right = [bool(cs) and all(_NUM.fullmatch(plain(r[j]).strip()) or not plain(r[j]).strip()
                               for r in cs) and any(plain(r[j]).strip() for r in cs)
              for j in range(ncol)]
-    G = 3
-    widths = list(nat)
-    while sum(widths) + G * (ncol - 1) > width:
+    return hs, cs, right
+
+
+def table_widths(hs, cs, width):
+    """Column widths that fit `width` columns, or None when the table has to stack."""
+    ncol = len(cs[0]) if cs else len(hs)
+    widths = [max([len(hs[j]) if hs else 0] + [len(r[j]) for r in cs]) for j in range(ncol)]
+    while sum(widths) + TABLE_GAP * (ncol - 1) > width:
         j = max(range(ncol), key=lambda k: widths[k])
         if widths[j] <= 12:
             break
         widths[j] -= 1
-    if sum(widths) + G * (ncol - 1) > width:
+    return None if sum(widths) + TABLE_GAP * (ncol - 1) > width else widths
+
+
+def d_table(cv, b, x, y, width, notes):
+    hs, cs, right = table_parts(b, _warner(notes, b.line))
+    ncol, G = len(right), TABLE_GAP
+    widths = table_widths(hs, cs, width)
+    if widths is None:
         cv.degraded += 1
         return _table_stacked(cv, x, y, width, hs, cs)
     xs = [x]
@@ -514,7 +528,7 @@ def d_bars(cv, b, x, y, width, notes):
             name = " ".join(toks)
             if name:
                 color = names.setdefault(name, color or SERIES[len(names) % len(SERIES)])
-            parts.append((value, color or CYAN, name))
+            parts.append((value, color or SERIES[0], name))
         rows.append((label, parts))
     if not rows:
         raise MdError(b.line, "the bars block has no rows")
@@ -758,7 +772,7 @@ class FlowLayout:
 
     def draw(self, cv, warn):
         for n in self.nodes:
-            cv.box(n.x, n.y, n.w, n.h, "", stroke=n.color or CYAN)
+            cv.box(n.x, n.y, n.w, n.h, "", stroke=n.color or ACCENT)
             lines = self.body[id(n)]
             top = n.y + 1 + (n.h - 2 - len(lines)) // 2
             for i, ln in enumerate(lines):
@@ -881,7 +895,7 @@ def d_seq(cv, b, x, y, width, notes):
     for p in parts:
         w = max(len(ln) for ln in p["lines"]) + 4
         bx = p["x"] - w // 2
-        cv.box(bx, y, w, hh, "", stroke=p["color"] or CYAN)
+        cv.box(bx, y, w, hh, "", stroke=p["color"] or ACCENT)
         top = y + 1 + (hh - 2 - len(p["lines"])) // 2
         for i, ln in enumerate(p["lines"]):
             put_line(cv, p["x"] - len(ln) // 2, top + i, ln)
@@ -1159,7 +1173,7 @@ class TopLayout:
     def draw(self, cv, x, y):
         for n in self.nodes:
             bx, by = x + n.x, y + self.ys[n.d]
-            cv.box(bx, by, n.w, n.h, "", stroke=n.color or (DIM if n.dim else CYAN))
+            cv.box(bx, by, n.w, n.h, "", stroke=n.color or (DIM if n.dim else ACCENT))
             for i, ln in enumerate(n.lines):
                 put_line(cv, bx + (n.w - len(ln)) // 2, by + 1 + i, ln)
         for n in self.nodes:
@@ -1231,7 +1245,7 @@ class LeftLayout:
     def draw(self, cv, x, y):
         for n in self.nodes:
             bx, by = x + self.colx[n.d], y + n.y
-            cv.box(bx, by, n.w, n.h, "", stroke=n.color or (DIM if n.dim else CYAN))
+            cv.box(bx, by, n.w, n.h, "", stroke=n.color or (DIM if n.dim else ACCENT))
             for i, ln in enumerate(n.lines):
                 put_line(cv, bx + (n.w - len(ln)) // 2, by + 1 + i, ln)
         for n in self.nodes:
@@ -1320,7 +1334,8 @@ def _panels_at(b, width, side):
     return pw, drawn, notes, degraded
 
 
-def d_panels(cv, b, x, y, width, notes):
+def panels_layout(b, width):
+    """Side by side or stacked, for `width` columns: (side, panel width, drawn, notes)."""
     n = len(b.panels)
     side = n > 1 and (width - 2 * (n - 1)) // n >= 34
     pw, drawn, local, degraded = _panels_at(b, width, side)
@@ -1329,6 +1344,11 @@ def d_panels(cv, b, x, y, width, notes):
         if (len(set(alt[2])), alt[3]) < (len(set(local)), degraded):
             side = False
             pw, drawn, local, degraded = alt
+    return side, pw, drawn, local
+
+
+def d_panels(cv, b, x, y, width, notes):
+    side, pw, drawn, local = panels_layout(b, width)
     notes.extend(local)
     H = max(h for _, _, h in drawn)
     for i, (title, sub, h) in enumerate(drawn):
