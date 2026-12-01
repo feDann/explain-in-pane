@@ -1,6 +1,6 @@
 {
   "name": "explain-in-pane",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Draws explanations (flows, call sequences, trees, bars against a limit, tables, before and after panels) from short Markdown in a herdr pane beside the agent.",
   "author": {
     "name": "Daniele Ferrazzo"
