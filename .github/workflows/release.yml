@@ -1,0 +1,48 @@
+name: Release checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 scripts/check-release-version.py
+      - run: python3 -m unittest discover -s tests -v
+
+  update-marketplaces:
+    needs: check
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Apply the published version to main
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" HEAD || {
+            echo "::error::The released commit must be on main."
+            exit 1
+          }
+          python3 scripts/check-release-version.py --apply-tag "$RELEASE_TAG"
+          git add -- .claude-plugin/plugin.json skills/.codex-plugin/plugin.json
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Release $RELEASE_TAG"
+          git push origin HEAD:refs/heads/main

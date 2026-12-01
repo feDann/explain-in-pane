@@ -35,7 +35,7 @@ Start Codex inside herdr, type `$`, select the explain-in-pane skill, and ask �
 codex plugin marketplace upgrade explain-in-pane
 ```
 
-For local development, Codex also discovers the working copy through `.agents/skills/explain-in-pane`. When publishing an update, bump `version` in `skills/.codex-plugin/plugin.json` and push the changes to the repository's default branch.
+For local development, Codex also discovers the working copy through `.agents/skills/explain-in-pane`.
 
 **Claude Code plugin**, which includes a session-start hook that tells the agent the pane exists:
 
@@ -167,6 +167,14 @@ text-scale = 1.2
 Both renderers support the built-in `dark` (default) and `light` themes. To add a theme, put palette entries in `[theme.paper]` and select it with `theme = paper` under `[pane]`. Entries in `[colors]` override the selected theme.
 
 `[colors]` sets the page, its text, boxes, rules, the footer and the colours `{name: text}` gives, in both renderers. `[pixel]` sets the PixelGUI renderer's fonts, by installed family name or font file, and its text and drawing sizes; a terminal draws cells in its own font. `skills/explain-in-pane/scripts/config.py --init` writes the file with every setting commented out at its default, and `config.py` prints what is in effect and what it cannot use. You can also ask the agent to change them. The keys are in [`references/textkit.md`](skills/explain-in-pane/references/textkit.md).
+
+## Releasing
+
+1. In GitHub, open **Releases → Draft a new release**. Create a tag such as `v0.3.1` targeting `main`, then write or generate the release notes.
+2. Click **Publish release**. For a stable release, GitHub Actions tests the tagged commit, checks that it belongs to `main`, and commits the tag's version to both plugin manifests on `main`. Marketplace upgrades pick up that commit. Drafts and prereleases leave the marketplace version alone.
+3. Check **Actions → Release checks → update-marketplaces** for the result. The repository must allow the workflow token to push to `main`. If a concurrent push or a temporary error interrupts the update, rerun the failed job. Repeating the same version is safe, and an older release cannot downgrade the manifests.
+
+GitHub publishes the release before the workflow runs. The tag and its source archives contain the selected commit, so they can show the previous manifest version. A failed workflow leaves the GitHub Release visible.
 
 ## License
 
