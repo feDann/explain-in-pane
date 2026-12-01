@@ -20,9 +20,22 @@ It is plain instructions and Python scripts, so it is not tied to a model or to 
 - An agent harness that can run shell commands, and either loads skills (a folder with a `SKILL.md`) or reads an instructions file.
 - A truecolor terminal, and Python 3.9 or newer on macOS or Linux (the viewer uses `termios`).
 
-Developed and tested with Claude Code. Other harnesses and models are not tested.
-
 ## Install
+
+**Codex CLI plugin.** Install from the public repository:
+
+```sh
+codex plugin marketplace add feDann/explain-in-pane
+codex plugin add explain-in-pane@explain-in-pane
+```
+
+Start Codex inside herdr, type `$`, select the explain-in-pane skill, and ask “Draw the renderer switch sequence.” To update your installed plugin after a release:
+
+```sh
+codex plugin marketplace upgrade explain-in-pane
+```
+
+For local development, Codex also discovers the working copy through `.agents/skills/explain-in-pane`. When publishing an update, bump `version` in `skills/.codex-plugin/plugin.json` and push the changes to the repository's default branch.
 
 **Claude Code plugin**, which includes a session-start hook that tells the agent the pane exists:
 
@@ -131,7 +144,29 @@ The full format is in [`SKILL.md`](skills/explain-in-pane/SKILL.md), and [`examp
 
 ## Experimental: a PixelGUI renderer
 
-Press `r` in the pane to draw the same pages with [PixelGUI](https://pixelgui.com) and the kitty graphics protocol: titles, headings, captions and tables get real type sizes in Inter, and the diagrams keep their layout but draw their lines and bars as vector strokes. `r` again goes back, on the same page, and the choice is remembered in `~/.config/explain-in-pane/renderer`. You can also ask the agent to switch. It needs Node and `npm install` in [`skills/explain-in-pane/pixel`](skills/explain-in-pane/pixel), about 330 MB, and redraws are slower: about 110 ms on resize against 5 ms. Details are in [`references/textkit.md`](skills/explain-in-pane/references/textkit.md).
+Press `r` in the pane to draw the same pages with [PixelGUI](https://pixelgui.com) and the kitty graphics protocol: titles, headings, captions and tables get real type sizes in Inter, and the diagrams keep their layout but draw their lines and bars as vector strokes. `r` again goes back, on the same page, and the choice is remembered in `~/.config/explain-in-pane/config.ini`. You can also ask the agent to switch. It needs Node and `npm install` in [`skills/explain-in-pane/pixel`](skills/explain-in-pane/pixel), about 330 MB, and redraws are slower: about 110 ms on resize against 5 ms. Details are in [`references/textkit.md`](skills/explain-in-pane/references/textkit.md).
+
+Renderers are entries in a registry, and the viewers talk to the rest only through files, so another renderer is one entry plus a viewer in any language. [`references/viewers.md`](skills/explain-in-pane/references/viewers.md) has the protocol, and `python3 -m unittest tests.test_viewers` checks every installed viewer against it.
+
+## Settings
+
+Colours, fonts and sizes live in `~/.config/explain-in-pane/config.ini`, alongside the remembered renderer. On upgrade, the pane reads the old `renderer` file until you set `[pane] renderer` in `config.ini`, choose a renderer with `--renderer`, or switch with `r`. Every key is optional, and the open pane redraws as soon as the file changes:
+
+```ini
+[pane]
+theme = light
+
+[colors]
+accent = orange
+
+[pixel]
+font = Georgia
+text-scale = 1.2
+```
+
+Both renderers support the built-in `dark` (default) and `light` themes. To add a theme, put palette entries in `[theme.paper]` and select it with `theme = paper` under `[pane]`. Entries in `[colors]` override the selected theme.
+
+`[colors]` sets the page, its text, boxes, rules, the footer and the colours `{name: text}` gives, in both renderers. `[pixel]` sets the PixelGUI renderer's fonts, by installed family name or font file, and its text and drawing sizes; a terminal draws cells in its own font. `skills/explain-in-pane/scripts/config.py --init` writes the file with every setting commented out at its default, and `config.py` prints what is in effect and what it cannot use. You can also ask the agent to change them. The keys are in [`references/textkit.md`](skills/explain-in-pane/references/textkit.md).
 
 ## License
 

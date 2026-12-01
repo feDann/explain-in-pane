@@ -139,6 +139,7 @@ Follow-ups:
 - "Next", "previous" or "scroll" said to you rather than typed in the pane: `herdr pane send-keys <pane> l`. The pane id command is in the reference.
 - To see what the pane shows: `herdr pane read <pane> --source visible`.
 - "Use the pixel renderer" or "go back to the text one": add `--renderer pixel` or `--renderer cells` to the next `show.py` call. It is remembered, and an open pane switches. The user can also press `r` in the pane.
+- Colours, fonts or sizes of the pane ("a light background", "use Georgia", "bigger text"): edit `config.ini` as the reference's Settings section says (`scripts/config.py --init` first if it does not exist), then run `scripts/config.py` and fix what it reports as not used. The open pane redraws by itself. Change only the keys asked for.
 
 ## When show.py fails
 

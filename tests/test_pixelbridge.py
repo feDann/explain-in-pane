@@ -3,8 +3,10 @@
 The viewer itself needs a terminal with kitty graphics, so these check what it is given: block
 kinds, spans in UTF-8 bytes, captions, panels and tables that follow the pane's columns.
 """
+import atexit
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,6 +16,9 @@ sys.dont_write_bytecode = True
 SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "skills",
                        "explain-in-pane", "scripts")
 sys.path.insert(0, SCRIPTS)
+# Never the user's config.ini: every module starts from the defaults.
+os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="explain-in-pane-tests-")
+atexit.register(shutil.rmtree, os.environ["XDG_CONFIG_HOME"], True)
 import pixelbridge  # noqa: E402
 
 PAGE = """\

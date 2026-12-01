@@ -22,6 +22,8 @@ Check a diagram before showing it (plain text, then layout warnings):
 
 Exit 0 clean, 1 warnings, 2 render error. `--quiet` prints nothing and only tells whether
 render() runs at 80 and 200 columns.
+
+The colours (FG, RED, ACCENT, ...) are the user's, from config.ini (config.py).
 """
 import importlib.util
 import os
@@ -29,35 +31,9 @@ import sys
 import textwrap
 import traceback
 
-BG = "#1e1f24"
-FG = "#e6e6e6"
-MUTED = "#9aa0aa"
-GREY = "#7a7f8a"
-PANEL = "#2a2c35"
-RED = "#ff5c5c"
-GREEN = "#6fd08c"
-ORANGE = "#f8961e"
-CYAN = "#4cc9f0"
-YELLOW = "#f9c74f"
-LIME = "#90be6d"
-PURPLE = "#c77dff"
-BLUE_FILL = "#2b4f9e"
-PURPLE_FILL = "#6a2f94"
-CELL, HATCH_BG, HATCH_LN = "#262830", "#202127", "#3a3d48"
-PALETTE = [CYAN, YELLOW, LIME, PURPLE, ORANGE, "#43aa8b", "#f28482", "#a0c4ff"]
-EIGHTHS = " ▏▎▍▌▋▊▉█"
-# Line characters by the sides they reach (l r u d), for joined_path().
-DIRS = {"─": "lr", "│": "ud", "╭": "rd", "╮": "ld", "╰": "ur", "╯": "ul", "┼": "udlr",
-        "├": "udr", "┤": "udl", "┬": "lrd", "┴": "lru"}
-JOIN = {frozenset(v): k for k, v in DIRS.items()}
-JOIN.update({frozenset("l"): "─", frozenset("r"): "─", frozenset("u"): "│", frozenset("d"): "│"})
-HEADS = {"r": "▶", "l": "◀", "d": "▼", "u": "▲"}
-OPP = {"l": "r", "r": "l", "u": "d", "d": "u"}
-
-
-def _towards(p, q):
-    """The side of point `p` that the point `q` lies on, for two points on a line."""
-    return "r" if q[0] > p[0] else "l" if q[0] < p[0] else "d" if q[1] > p[1] else "u"
+if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import config  # noqa: E402
 
 
 def rgb(h):
@@ -79,6 +55,34 @@ def ink(fill):
     """Dark or light text, whichever reads better on `fill`."""
     r, g, b = rgb(fill)
     return "#111111" if (0.299 * r + 0.587 * g + 0.114 * b) > 140 else "#ffffff"
+
+
+# The colours are the user's [colors] in config.ini, read on import: a viewer that sees the
+# file change imports textkit and mdview again.
+_C = config.colors()
+BG, FG, MUTED, GREY = _C["background"], _C["text"], _C["muted"], _C["grey"]
+PANEL, CELL, DIM, ACCENT = _C["panel"], _C["cell"], _C["rule"], _C["accent"]
+RED, GREEN, ORANGE, YELLOW = _C["red"], _C["green"], _C["orange"], _C["yellow"]
+CYAN, BLUE, PURPLE, LIME = _C["cyan"], _C["blue"], _C["purple"], _C["lime"]
+TEAL, PINK = _C["teal"], _C["pink"]
+PALETTE = _C["series"]
+HATCH_BG, HATCH_LN = blend(BG, CELL, 0.25), blend(BG, DIM, 0.65)
+CELL_FG = blend(FG, MUTED, 0.28)
+BLUE_FILL = "#2b4f9e"
+PURPLE_FILL = "#6a2f94"
+EIGHTHS = " ▏▎▍▌▋▊▉█"
+# Line characters by the sides they reach (l r u d), for joined_path().
+DIRS = {"─": "lr", "│": "ud", "╭": "rd", "╮": "ld", "╰": "ur", "╯": "ul", "┼": "udlr",
+        "├": "udr", "┤": "udl", "┬": "lrd", "┴": "lru"}
+JOIN = {frozenset(v): k for k, v in DIRS.items()}
+JOIN.update({frozenset("l"): "─", frozenset("r"): "─", frozenset("u"): "│", frozenset("d"): "│"})
+HEADS = {"r": "▶", "l": "◀", "d": "▼", "u": "▲"}
+OPP = {"l": "r", "r": "l", "u": "d", "d": "u"}
+
+
+def _towards(p, q):
+    """The side of point `p` that the point `q` lies on, for two points on a line."""
+    return "r" if q[0] > p[0] else "l" if q[0] < p[0] else "d" if q[1] > p[1] else "u"
 
 
 class Canvas:
@@ -166,7 +170,7 @@ class Canvas:
             for xx in range(x, min(x + w, self.w)):
                 self.put(xx, yy, " ", None, bg)
 
-    def cell(self, x, y, w, label, bg=CELL, fg="#cfd2d8"):
+    def cell(self, x, y, w, label, bg=CELL, fg=CELL_FG):
         """A table-like row: `w` cells of `bg` with a label."""
         self.fill(x, y, w, 1, bg)
         for i, ch in enumerate(str(label)[:max(0, w - 2)]):
@@ -180,7 +184,7 @@ class Canvas:
                 self.put(xx, yy, "╱" if (xx + yy) % 3 == 0 else " ", HATCH_LN, HATCH_BG)
         self._report("hatch", x, y)
 
-    def box(self, x, y, w, h, label, sub=None, stroke=CYAN, bg=PANEL):
+    def box(self, x, y, w, h, label, sub=None, stroke=ACCENT, bg=PANEL):
         """Rounded box, `h` >= 3 rows (4 with `sub`). Label centred, sub below it."""
         self.fill(x + 1, y + 1, w - 2, h - 2, bg)
         for xx in range(x + 1, x + w - 1):

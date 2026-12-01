@@ -16,14 +16,14 @@ import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from textkit import (BG, CELL, CYAN, FG, GREEN, GREY, LIME, MUTED, ORANGE,  # noqa: E402
-                     PANEL, PURPLE, RED, YELLOW, Canvas)
+from textkit import (ACCENT, BG, BLUE, CELL, CYAN, DIM, FG, GREEN, GREY, LIME,  # noqa: E402
+                     MUTED, ORANGE, PALETTE, PANEL, PINK, PURPLE, RED, TEAL, YELLOW, Canvas)
 
 COLORS = {"red": RED, "green": GREEN, "orange": ORANGE, "yellow": YELLOW, "cyan": CYAN,
-          "blue": "#a0c4ff", "purple": PURPLE, "lime": LIME, "teal": "#43aa8b",
-          "pink": "#f28482", "grey": GREY, "gray": GREY, "muted": MUTED, "white": FG}
-SERIES = [CYAN, YELLOW, LIME, PURPLE, ORANGE, "#43aa8b", "#f28482", "#a0c4ff"]
-DIM = "#4a4e58"                    # lifelines, rules, the bar beside a note
+          "blue": BLUE, "purple": PURPLE, "lime": LIME, "teal": TEAL, "pink": PINK,
+          "grey": GREY, "gray": GREY, "muted": MUTED, "white": FG}
+SERIES = PALETTE                   # bar segments, in order
+# DIM: lifelines, rules, the bar beside a note. ACCENT: box outlines. Both from config.ini.
 TEXT_W = 110                       # wider panes do not stretch text, bars, panels or sequences
 SLOT_W = 32
 BAR_W = 100
@@ -528,7 +528,7 @@ def d_bars(cv, b, x, y, width, notes):
             name = " ".join(toks)
             if name:
                 color = names.setdefault(name, color or SERIES[len(names) % len(SERIES)])
-            parts.append((value, color or CYAN, name))
+            parts.append((value, color or SERIES[0], name))
         rows.append((label, parts))
     if not rows:
         raise MdError(b.line, "the bars block has no rows")
@@ -772,7 +772,7 @@ class FlowLayout:
 
     def draw(self, cv, warn):
         for n in self.nodes:
-            cv.box(n.x, n.y, n.w, n.h, "", stroke=n.color or CYAN)
+            cv.box(n.x, n.y, n.w, n.h, "", stroke=n.color or ACCENT)
             lines = self.body[id(n)]
             top = n.y + 1 + (n.h - 2 - len(lines)) // 2
             for i, ln in enumerate(lines):
@@ -895,7 +895,7 @@ def d_seq(cv, b, x, y, width, notes):
     for p in parts:
         w = max(len(ln) for ln in p["lines"]) + 4
         bx = p["x"] - w // 2
-        cv.box(bx, y, w, hh, "", stroke=p["color"] or CYAN)
+        cv.box(bx, y, w, hh, "", stroke=p["color"] or ACCENT)
         top = y + 1 + (hh - 2 - len(p["lines"])) // 2
         for i, ln in enumerate(p["lines"]):
             put_line(cv, p["x"] - len(ln) // 2, top + i, ln)
@@ -1173,7 +1173,7 @@ class TopLayout:
     def draw(self, cv, x, y):
         for n in self.nodes:
             bx, by = x + n.x, y + self.ys[n.d]
-            cv.box(bx, by, n.w, n.h, "", stroke=n.color or (DIM if n.dim else CYAN))
+            cv.box(bx, by, n.w, n.h, "", stroke=n.color or (DIM if n.dim else ACCENT))
             for i, ln in enumerate(n.lines):
                 put_line(cv, bx + (n.w - len(ln)) // 2, by + 1 + i, ln)
         for n in self.nodes:
@@ -1245,7 +1245,7 @@ class LeftLayout:
     def draw(self, cv, x, y):
         for n in self.nodes:
             bx, by = x + self.colx[n.d], y + n.y
-            cv.box(bx, by, n.w, n.h, "", stroke=n.color or (DIM if n.dim else CYAN))
+            cv.box(bx, by, n.w, n.h, "", stroke=n.color or (DIM if n.dim else ACCENT))
             for i, ln in enumerate(n.lines):
                 put_line(cv, bx + (n.w - len(ln)) // 2, by + 1 + i, ln)
         for n in self.nodes:

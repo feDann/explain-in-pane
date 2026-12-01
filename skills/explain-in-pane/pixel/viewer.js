@@ -1,7 +1,7 @@
 "use strict";
 /*
- * The explain pane drawn with PixelGUI (experimental): the same gallery protocol as
- * scripts/viewer.py, with real type sizes for titles, headings, captions and notes.
+ * The explain pane drawn with PixelGUI (experimental): the viewer protocol of
+ * references/viewers.md, with real type sizes for titles, headings, captions and notes.
  *
  * Usage: pixel viewer.js -- GALLERY_DIR      (scripts/pane.py starts it)
  *
@@ -11,23 +11,32 @@
  *
  * Keys (nvim style): h/l page, j/k scroll, Ctrl-d/Ctrl-u half a page, Ctrl-f/Ctrl-b a page,
  * gg/G top/bottom, [N]gt page N, a count repeats a motion, q quits (the pane closes),
- * r switches back to the cells viewer on the same page (scripts/pane.py starts it; the choice
- * is remembered).
+ * r switches to the renderer in $EXPLAIN_PANE_NEXT on the same page (scripts/pane.py sets it
+ * and starts that viewer; the choice is remembered).
+ *
+ * The colours, fonts and sizes are the user's, from scripts/config.py --json, and are read again
+ * when config.ini changes.
  */
 const fs = require("node:fs");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
+const { spawn, execFileSync } = require("node:child_process");
 const React = require("react");
 const { createRoot, Box, Text, Path, useRect } = require("@zenbu-labs/pixel");
 
 const h = React.createElement;
 const GALLERY = path.resolve(process.argv[2] || "");
 const BRIDGE = path.join(__dirname, "..", "scripts", "pixelbridge.py");
+const CONFIG = path.join(__dirname, "..", "scripts", "config.py");
 const POLL_MS = 100;
-const MONO = "monospace";        // the bundled JetBrains Mono
-const SANS = "sans-serif";       // the bundled Inter
+// What r swaps to: a renderer's name, "" when no other one is installed, unset outside pane.py.
+const NEXT = process.env.EXPLAIN_PANE_NEXT;
+const BUNDLED = { sans: "sans-serif", mono: "monospace" };   // Inter and JetBrains Mono
+let SANS = BUNDLED.sans, MONO = BUNDLED.mono;
+let SCALE = { text: 1, drawing: 1 };
 let T = { bg: "#1e1f24", fg: "#e6e6e6", muted: "#9aa0aa", grey: "#7a7f8a", panel: "#2a2c35",
-          dim: "#4a4e58", cell: "#262830", accent: "#4cc9f0", red: "#ff5c5c" };
+          dim: "#4a4e58", cell: "#262830", accent: "#4cc9f0", red: "#ff5c5c", box: "#22242a" };
+let SETTINGS = null;             // the last config.py --json
+let GEN = 0;                     // fonts are registered under a new name each time they are read
 
 if (!GALLERY || !fs.existsSync(GALLERY)) {
   process.stderr.write("usage: pixel viewer.js -- GALLERY_DIR\n");
@@ -39,6 +48,62 @@ function writeAtomic(name, text) {
   const tmp = p(`.${name}.tmp`);
   fs.writeFileSync(tmp, text);
   fs.renameSync(tmp, p(name));
+}
+
+// -- settings ----------------------------------------------------------------------------
+// config.py --json gives [colors], and [pixel]: fonts as files, and sizes as scales. A font the
+// user named falls back to the bundled one for what it lacks, or when it cannot be loaded.
+function readSettings() {
+  try {
+    return JSON.parse(execFileSync("python3", [CONFIG, "--json"], { encoding: "utf8" }));
+  } catch (e) {
+    process.stderr.write(`config.py --json: ${e.message}\n`);
+    return null;
+  }
+}
+
+function blend(a, b, t) {
+  const c = (h, i) => parseInt(h.slice(1 + 2 * i, 3 + 2 * i), 16);
+  return "#" + [0, 1, 2].map((i) => Math.round(c(a, i) * (1 - t) + c(b, i) * t)
+    .toString(16).padStart(2, "0")).join("");
+}
+
+// Takes the settings in; returns the font faces to register.
+function useSettings(s) {
+  if (!s) return [];
+  SETTINGS = s;
+  GEN += 1;
+  const c = s.colors, px = s.pixel, faces = [];
+  T = { bg: c.background, fg: c.text, muted: c.muted, grey: c.grey, panel: c.panel, dim: c.rule,
+        cell: c.cell, accent: c.accent, red: c.red, box: blend(c.background, c.panel, 0.37) };
+  SCALE = { text: px["text-scale"], drawing: px["drawing-scale"] };
+  const family = (font, role, bundled) => {
+    if (!font) return bundled;
+    const name = `explain-${role}-${GEN}`;
+    for (const f of font.faces) faces.push({ family: name, src: f.src, weight: f.weight });
+    return [name, bundled];
+  };
+  SANS = family(px.font, "sans", BUNDLED.sans);
+  MONO = family(px["mono-font"], "mono", BUNDLED.mono);
+  for (const w of s.warnings) process.stderr.write(`config.ini: ${w}\n`);
+  return faces;
+}
+
+function settingsStamp() {
+  try {
+    const st = fs.statSync(SETTINGS.path);
+    return `${st.mtimeMs} ${st.size}`;
+  } catch {
+    return "";
+  }
+}
+
+async function reloadSettings() {
+  const faces = useSettings(readSettings());
+  await Promise.allSettled(faces.map((f) => root.registerFont(f)));
+  S.cache.clear();
+  S.monoAdvance = null;                // measure the mono font again
+  refresh();
 }
 
 // -- the Python side ---------------------------------------------------------------------
@@ -79,16 +144,18 @@ class Bridge {
 }
 
 // -- sizes -------------------------------------------------------------------------------
-// The monospace drawings keep the terminal's cell width, so a drawing laid out for N columns
-// is as wide as N terminal columns. Text sizes scale from the terminal's font size.
+// The monospace drawings keep the terminal's cell width, times drawing-scale, so a drawing laid
+// out for N columns is as wide as N terminal columns at scale 1. Text sizes scale from the
+// terminal's font size, times text-scale.
 function metrics(info, monoAdvance) {
-  const cw = info.cellWidth || 8, ch = info.cellHeight || 18, base = info.basePx || 13.5;
-  const monoSize = cw / (monoAdvance || 0.6);
+  const cw0 = info.cellWidth || 8, ch0 = info.cellHeight || 18;
+  const cw = cw0 * SCALE.drawing, ch = ch0 * SCALE.drawing, base = (info.basePx || 13.5) * SCALE.text;
+  const monoSize = cw / (monoAdvance || 0.6), small = Math.round(base * 0.94);
   return {
     cw, ch, base, monoSize, rowH: ch,       // a drawing keeps the terminal's cell proportions
     title: Math.round(base * 2.0), h2: Math.round(base * 1.45), h3: Math.round(base * 1.12),
-    body: Math.round(base * 1.08), small: Math.round(base * 0.94),
-    padX: 3 * cw, padTop: Math.round(ch * 1.4), footer: Math.round(ch * 1.5),
+    body: Math.round(base * 1.08), small,
+    padX: 3 * cw0, padTop: Math.round(ch0 * 1.4), footer: Math.round(Math.max(ch0 * 1.5, small * 2)),
     textMax: Math.round(base * 58),
   };
 }
@@ -257,7 +324,7 @@ function panels(b, m, width) {
                            alignItems: b.side ? "stretch" : "start" } },
     b.panels.map((q, i) => h(Box, { key: i, style: {
       width: Math.min(pw, width), flexDirection: "column", border: { width: 1, color: q.color },
-      cornerRadius: 8, background: "#22242b", padding: { left: pad, right: pad, top: 10, bottom: 14 } } },
+      cornerRadius: 8, background: T.box, padding: { left: pad, right: pad, top: 10, bottom: 14 } } },
       rich(q.title, { fontSize: m.h3, fontWeight: 650, color: q.color }),
       h(Box, { style: { flexDirection: "column", margin: { top: Math.round(m.base * 0.7) } } },
         blocks(q.blocks, m, inner)))));
@@ -268,7 +335,7 @@ const bridge = new Bridge();
 const S = {
   names: [], idx: 0, request: null, answer: null, count: "", pending: "",
   cache: new Map(), top: new Map(), size: "", drawing: false, again: false,
-  monoAdvance: null, view: null, resumeTo: null, quitting: false,
+  monoAdvance: null, view: null, resumeTo: null, quitting: false, settings: "",
 };
 const scroller = React.createRef();
 const current = () => S.names[S.idx] ?? null;
@@ -283,6 +350,11 @@ function Probe({ size, onAdvance }) {          // measures the monospace font's 
 }
 
 function poll() {
+  const stamp = settingsStamp();
+  if (stamp !== S.settings) {
+    S.settings = stamp;
+    reloadSettings();
+  }
   const names = read("order").split(/\s+/).filter((n) => n && fs.existsSync(p(n)));
   let changed = false;
   if (names.join(" ") !== S.names.join(" ")) {
@@ -353,7 +425,6 @@ async function draw() {
       }
       S.cache.set(name, entry);
     }
-    if (entry.plan && entry.plan.theme) T = { ...T, ...entry.plan.theme };
   }
   if (S.quitting) return;               // the bridge stopped because we quit: not an error
   root.render(page(entry, m, contentW, name));
@@ -386,7 +457,7 @@ function page(entry, m, contentW, name) {
   }
   const title = entry && entry.plan ? entry.plan.plain : (name || "");
   return h(Box, { style: { flexDirection: "column", width: "100%", height: "100%", background: T.bg } },
-    S.monoAdvance ? null : h(Probe, { size: 20, onAdvance: (a) => { S.monoAdvance = a; S.cache.clear(); refresh(); } }),
+    S.monoAdvance ? null : h(Probe, { key: `probe${GEN}`, size: 20, onAdvance: (a) => { S.monoAdvance = a; S.cache.clear(); refresh(); } }),
     h(Box, { ref: scroller, style: { flexGrow: 1, flexShrink: 1, flexBasis: 0, overflow: "scroll", flexDirection: "column",
                                      scrollbar: { width: 6, thumbColor: T.dim, trackColor: T.bg } },
              onScroll: (e) => { if (name) S.top.set(name, e.offset); S.view = e; } },
@@ -407,7 +478,7 @@ function footer(m, title) {
     h(Box, { style: { flexGrow: 1, flexShrink: 1, flexBasis: 0 } },
       h(Text, { style: { ...t, fontWeight: 650, wrap: false, ellipsis: true } }, title)),
     h(Text, { style: { ...t, color: T.grey, wrap: false } },
-      `h/l page · j/k scroll · ${process.env.EXPLAIN_PANE_SUPERVISED === "1" ? "r cells · " : ""}q quit`));
+      `h/l page · j/k scroll · ${NEXT ? `r ${NEXT} · ` : ""}q quit`));
 }
 
 // -- input -------------------------------------------------------------------------------
@@ -471,6 +542,7 @@ function key(k, ctrl) {
 
 const root = createRoot({
   name: "explain",
+  fonts: useSettings(readSettings()),
   onKey(e) {
     if (e.kind === "release") return false;
     const ctrl = e.mods && e.mods.ctrl;
@@ -482,13 +554,13 @@ const root = createRoot({
 });
 
 // -- swapping renderers ------------------------------------------------------------------
-// `r` writes the page it is on to `resume` and the renderer to start to `switch`, then quits:
-// scripts/pane.py starts that viewer. A viewer that starts after a swap opens on the page in
-// `resume`, unless show.py has asked for another page since.
+// `r` writes the page it is on to `resume` and `switch`, then quits: scripts/pane.py starts the
+// next renderer's viewer. A viewer that starts after a swap opens on the page in `resume`,
+// unless show.py has asked for another page since.
 function swap() {
-  if (process.env.EXPLAIN_PANE_SUPERVISED !== "1") return;   // nothing would start the other one
+  if (!NEXT) return;                  // outside pane.py, or no other renderer is installed
   writeAtomic("resume", `${current() || ""}\n${S.request || ""}\n`);
-  writeAtomic("switch", "cells\n");
+  writeAtomic("switch", "next\n");
   quit();
 }
 
@@ -512,12 +584,11 @@ function cleanup() {
   if (cleaned) return;
   cleaned = true;
   bridge.stop();
-  try { if (read("viewer.pid").trim() === String(process.pid)) fs.unlinkSync(p("viewer.pid")); } catch {}
 }
 process.on("exit", cleanup);
 for (const sig of ["SIGTERM", "SIGHUP", "SIGINT"]) process.on(sig, () => { cleanup(); process.exit(0); });
 
-fs.writeFileSync(p("viewer.pid"), `${process.pid}\n`);
+S.settings = settingsStamp();
 loadResume();
 setInterval(poll, POLL_MS);
 poll();

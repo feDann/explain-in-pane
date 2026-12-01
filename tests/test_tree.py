@@ -3,15 +3,21 @@
 Parsing and its errors, the three layouts on one small tree, and a check over random trees that
 every layout draws every node once, inside the pane, without a layout warning.
 """
+import atexit
 import os
 import random
 import re
+import shutil
 import sys
+import tempfile
 import unittest
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "skills",
                                 "explain-in-pane", "scripts"))
+# Never the user's config.ini: every module starts from the defaults.
+os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="explain-in-pane-tests-")
+atexit.register(shutil.rmtree, os.environ["XDG_CONFIG_HOME"], True)
 import mdview  # noqa: E402
 
 APP = """\

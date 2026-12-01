@@ -5,9 +5,9 @@ Usage:
   show.py <<'EOF'              Markdown pages from stdin, each starting with '# Title' (SKILL.md)
   show.py FILE.md|FILE.py ...  pages from files; a .py file is a textkit diagram (render(cols, rows))
   show.py --plain [--cols N,M] [FILE ...]   print the pages as plain text; herdr not needed
-  show.py --renderer cells|pixel ...   draw with this viewer from now on: it is remembered
-                               (renderer.py), and an open pane switches to it. pixel is the
-                               experimental PixelGUI viewer in ../pixel (npm install there).
+  show.py --renderer NAME ...  draw with this renderer from now on: one of renderer.py's
+                               REGISTRY (cells, and pixel, the experimental PixelGUI viewer in
+                               ../pixel). It is remembered, and an open pane switches to it.
 
 A page whose title is already in the pane replaces it where it is; the first page given is
 shown. Once the pane is closed its pages are forgotten: the next call opens a new pane with
@@ -17,10 +17,10 @@ The session is the herdr pane this runs from ($HERDR_PANE_ID). Its gallery is
 $TMPDIR/explain-in-pane/<pane id>/ and remembers the explain pane by id, so a pane of the
 same name elsewhere is never touched. With no explain pane in the agent pane's tab, it splits
 the agent pane to the right (half, focus stays) and starts pane.py there, which runs the
-remembered viewer and swaps it when `r` is pressed in the pane.
+remembered renderer's viewer and swaps it when `r` is pressed in the pane.
 
 Exit: 0 shown | 2 usage | 3 not inside herdr | 5 a page cannot be drawn (nothing shown)
-      6 the viewer did not draw within 10 s (20 s for PixelGUI)
+      6 the viewer did not draw within the renderer's start time (10 s, 20 s for pixel)
 """
 import json
 import os
@@ -33,6 +33,7 @@ import traceback
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import config  # noqa: E402
 import mdview  # noqa: E402
 import renderer as rd  # noqa: E402
 import textkit as tk  # noqa: E402
@@ -138,7 +139,7 @@ def on_screen(g):
 def clear(g):
     """Forget the pages of earlier explanations, so a new viewer shows only the new ones."""
     for name in os.listdir(g):
-        if name in ("order", "resume", "switch") or name.endswith((".md", ".py")):
+        if name in ("order", "resume", "switch", "switch-to") or name.endswith((".md", ".py")):
             os.remove(os.path.join(g, name))
 
 
@@ -150,7 +151,7 @@ def gallery():
 
 def show(items, renderer, switch=False):
     """Hand the pages to the pane's viewer, opening the pane with `renderer` when it is closed.
-    With `switch`, an open pane that runs the other renderer is told to swap (`r`)."""
+    With `switch`, an open pane that runs another renderer is told to swap to it (`r`)."""
     me = os.environ["HERDR_PANE_ID"]
     g = gallery()
     os.makedirs(g, exist_ok=True)
@@ -191,18 +192,24 @@ def show(items, renderer, switch=False):
         write(os.path.join(g, "pane"), pane + "\n")
 
     if alive and switch and on_screen(g) not in ("", renderer):
-        # The viewer swaps itself (`r`). Ask for the page only once pane.py runs the new one,
-        # so the old viewer never starts on a request it would quit in the middle of.
+        # The viewer quits on `r`, and pane.py starts the renderer in `switch-to` instead of
+        # the next one. Ask for the page only once it runs, so the old viewer never starts on
+        # a request it would quit in the middle of.
+        write(os.path.join(g, "switch-to"), renderer + "\n")
         herdr("pane", "send-keys", pane, "r")
         until = time.time() + 5
         while on_screen(g) != renderer and time.time() < until:
             time.sleep(0.03)
+        try:
+            os.remove(os.path.join(g, "switch-to"))   # still there: the viewer did not swap
+        except FileNotFoundError:
+            pass
     token = f"{os.getpid()}-{time.time_ns()}"
     write(os.path.join(g, "focus"), f"{items[0][0]} {token}\n")
     if not alive:
         herdr("pane", "run", pane, rd.pane_command(renderer, g))
-    slow = "pixel" in (renderer, on_screen(g))
-    deadline = time.time() + (20 if slow else 10)     # Electron starts slower
+    wait = rd.start_time(renderer, on_screen(g))
+    deadline = time.time() + wait
     while time.time() < deadline:
         try:
             with open(os.path.join(g, "shown")) as f:
@@ -216,7 +223,7 @@ def show(items, renderer, switch=False):
             print(f"viewer: {status}", file=sys.stderr)
             return 5
         time.sleep(0.03)
-    print(f"the viewer in pane {pane} did not draw {items[0][0]} within {20 if slow else 10} s",
+    print(f"the viewer in pane {pane} did not draw {items[0][0]} within {wait:g} s",
           file=sys.stderr)
     return 6
 
@@ -239,8 +246,8 @@ def main(argv):
             return 2
         else:
             files.append(a)
-    if renderer is not None and renderer not in rd.RENDERERS:
-        print(f"--renderer is one of {', '.join(rd.RENDERERS)}, not {renderer!r}",
+    if renderer is not None and renderer not in rd.names():
+        print(f"--renderer is one of {', '.join(rd.names())}, not {renderer!r}",
               file=sys.stderr)
         return 2
     text = None
@@ -280,9 +287,10 @@ def main(argv):
     if renderer is None:
         renderer = rd.saved()
     elif not rd.available(renderer):
-        warnings.append(f"the pixel renderer is not installed (npm install in {rd.PIXEL_DIR}): "
-                        f"drawn with cells")
-        renderer = "cells"
+        how = rd.get(renderer).install
+        warnings.append(f"the {renderer} renderer is not installed{f' ({how})' if how else ''}: "
+                        f"drawn with {rd.DEFAULT}")
+        renderer = rd.DEFAULT
     else:
         rd.save(renderer)
     titles = [t for _, t, *_ in items if t]
@@ -292,6 +300,10 @@ def main(argv):
     if warnings and code == 0:
         print("shown, with layout warnings:\n" + "\n".join("  " + w for w in warnings),
               file=sys.stderr)
+    unused = config.load()[1] + list(filter(None, [rd.saved_problem()]))
+    if unused and code == 0:
+        print(f"settings in {config.path()} that are not used (scripts/config.py lists them "
+              "all):\n" + "\n".join("  " + w for w in unused), file=sys.stderr)
     return code
 
 

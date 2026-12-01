@@ -9,11 +9,14 @@ as geometry in cell units (see art()), and their labels as rows of styled monosp
 One JSON request per line on stdin, one answer per line on stdout:
 
     {"id": 1, "path": "/gallery/page.md", "cols": 96, "rows": 40}
-    {"id": 1, "plan": {"title": {...}, "blocks": [...], "theme": {...}}}  or  {"id": 1, "error": "..."}
+    {"id": 1, "plan": {"title": {...}, "blocks": [...]}}  or  {"id": 1, "error": "..."}
 
 Styled text is {"text": str, "spans": [{"start", "end", "color", "background"?, "bold"}]}, with
-start and end in UTF-8 bytes, as PixelGUI counts them.
+start and end in UTF-8 bytes, as PixelGUI counts them. The colours are the user's, from
+config.ini: when the file changes, the next request imports textkit and mdview again. The viewer
+reads the rest of the settings itself (config.py --json).
 """
+import importlib
 import json
 import os
 import re
@@ -22,11 +25,10 @@ import traceback
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import config  # noqa: E402
 import mdview as md  # noqa: E402
 import textkit as tk  # noqa: E402
 
-THEME = {"bg": tk.BG, "fg": tk.FG, "muted": tk.MUTED, "grey": tk.GREY, "panel": tk.PANEL,
-         "dim": md.DIM, "cell": tk.CELL, "accent": tk.CYAN, "red": tk.RED}
 NUMBERED = re.compile(r"^(\d+[.)])\s+(.*)$")
 
 
@@ -227,13 +229,17 @@ def plan(path, cols, rows):
         title, notes = page[0], []
         blocks = plan_blocks(md.parse(page[1]), cols, notes)
     return {"title": rich(md.inline(title, tk.FG, True)), "plain": md.plain(md.inline(title)),
-            "blocks": blocks, "notes": sorted(set(notes)), "theme": THEME}
+            "blocks": blocks, "notes": sorted(set(notes))}
 
 
 def main():
+    settings = config.Watch()
     for line in sys.stdin:
         if not line.strip():
             continue
+        if settings.changed():
+            importlib.reload(tk)
+            importlib.reload(md)
         req = json.loads(line)
         try:
             res = {"id": req["id"], "plan": plan(req["path"], req["cols"], req.get("rows", 40))}
