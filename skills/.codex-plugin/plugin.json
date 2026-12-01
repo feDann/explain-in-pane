@@ -1,6 +1,6 @@
 {
   "name": "explain-in-pane",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Draw explanations in a herdr pane beside Codex.",
   "author": { "name": "Daniele Ferrazzo" },
   "license": "MIT",
