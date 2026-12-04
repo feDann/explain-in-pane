@@ -25,7 +25,9 @@ render() runs at 80 and 200 columns.
 
 The colours (FG, RED, ACCENT, ...) are the user's, from config.ini (config.py).
 """
+from functools import lru_cache
 import importlib.util
+import math
 import os
 import sys
 import textwrap
@@ -36,6 +38,7 @@ if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
 import config  # noqa: E402
 
 
+@lru_cache(maxsize=256)
 def rgb(h):
     h = h.lstrip("#")
     return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
@@ -45,6 +48,7 @@ def hexc(c):
     return "#%02x%02x%02x" % tuple(max(0, min(255, round(v))) for v in c)
 
 
+@lru_cache(maxsize=1024)
 def blend(base, top, a):
     """`top` over `base` at opacity `a` (0..1)."""
     b, t = rgb(base), rgb(top)
@@ -388,24 +392,37 @@ class Raster:
         self.x, self.y, self.w, self.h = x, y, w, h
         self.px = [[None] * w for _ in range(2 * h)]
 
-    @staticmethod
-    def _inside(pts, x, y):
-        hit, n = False, len(pts)
-        for i in range(n):
-            (x1, y1), (x2, y2) = pts[i], pts[(i + 1) % n]
-            if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
-                hit = not hit
-        return hit
-
     def poly(self, pts, color, opacity=1.0):
-        """pts in pixel units: x 0..w (one per column), y 0..2h (two per row)."""
+        """Fill paired edge crossings on each supersampled scanline."""
+        if len(pts) < 3:
+            return
         s = self.SS
-        for py in range(2 * self.h):
-            for px in range(self.w):
-                k = sum(self._inside(pts, px + (i + .5) / s, py + (j + .5) / s)
-                        for i in range(s) for j in range(s))
-                if k:
-                    self.px[py][px] = blend(self.px[py][px] or BG, color, opacity * k / (s * s))
+        edges = []
+        for i, (x1, y1) in enumerate(pts):
+            x2, y2 = pts[(i + 1) % len(pts)]
+            if y1 != y2:
+                edges.append((x1, y1, x2, y2))
+        if not edges:
+            return
+        first = max(0, math.floor(min(y for _, y in pts)))
+        stop = min(2 * self.h, math.ceil(max(y for _, y in pts)))
+        for py in range(first, stop):
+            counts = {}
+            for j in range(s):
+                y = py + (j + .5) / s
+                crossings = sorted((x2 - x1) * (y - y1) / (y2 - y1) + x1
+                                   for x1, y1, x2, y2 in edges if (y1 > y) != (y2 > y))
+                for left, right in zip(crossings[::2], crossings[1::2]):
+                    # Sample centres in [left, right), clipped to the raster.
+                    start = math.ceil(max(0, left) * s - .5)
+                    end = math.ceil(min(self.w, right) * s - .5)
+                    for px in range(start // s, (end + s - 1) // s):
+                        hits = min(end, (px + 1) * s) - max(start, px * s)
+                        if hits > 0:
+                            counts[px] = counts.get(px, 0) + hits
+            row = self.px[py]
+            for px, k in counts.items():
+                row[px] = blend(row[px] or BG, color, opacity * k / (s * s))
 
     def paint(self, cv):
         for cy in range(self.h):

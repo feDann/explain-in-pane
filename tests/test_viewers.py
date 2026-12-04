@@ -7,6 +7,7 @@ checked only through the gallery files. A renderer that is not installed is skip
     python3 -m unittest tests.test_viewers -v
 """
 import atexit
+import base64
 import fcntl
 import os
 import pty
@@ -20,6 +21,7 @@ import tempfile
 import termios
 import time
 import unittest
+import zlib
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "skills",
@@ -29,6 +31,7 @@ os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="explain-in-pane-tests-"
 atexit.register(shutil.rmtree, os.environ["XDG_CONFIG_HOME"], True)
 import pane  # noqa: E402
 import renderer as rd  # noqa: E402
+import viewer as vw  # noqa: E402
 
 COLS, ROWS, CELL_W, CELL_H = 100, 30, 16, 36
 QUERY = re.compile(rb"\x1b(?:_G([^;\x1b]*)[^\x1b]*\x1b\\|\[\?u|\[c|\[>q|\[1([46])t"
@@ -106,6 +109,11 @@ class Term:
     def send(self, keys):
         os.write(self.fd, keys.encode())
         self.pump(0.1)
+
+    def resize(self, cols, rows, extra=(0, 0)):
+        """The pane changes size: `extra` pixels are left over after the last cell."""
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack(
+            "HHHH", rows, cols, cols * CELL_W + extra[0], rows * CELL_H + extra[1]))
 
     def close(self):
         for sig in (signal.SIGTERM, signal.SIGKILL):
@@ -242,6 +250,140 @@ class TestCellsColours(Protocol, unittest.TestCase):
     test_opens_on_the_page_in_resume = None
     test_settings_change_while_it_runs = None
     test_outside_pane_py_r_stays_and_q_quits = None
+
+
+@unittest.skipUnless(rd.available("pixel"), "Pixel is not installed")
+class TestResidentViewer(unittest.TestCase):
+    def test_graphics_frame_and_page_survive_repeated_switches(self):
+        with tempfile.TemporaryDirectory() as gallery:
+            def write(name, text):
+                with open(os.path.join(gallery, name), "w") as f:
+                    f.write(text)
+            write("alpha.md", "# Alpha\nAlpha content.")
+            write("beta.md", "# Beta\nBeta content.")
+            write("order", "alpha.md\nbeta.md\n")
+            write("focus", "alpha.md start\n")
+            env = dict(os.environ, XDG_CONFIG_HOME=gallery)
+            env.pop("TMUX", None)
+            term = Term([sys.executable, pane.__file__, gallery, "cells"], env)
+            try:
+                self.assertTrue(term.until(lambda: b"Alpha content." in term.seen, 5))
+                term.seen.clear()
+                term.send("lr")             # immediately switch on Beta
+                chunks = re.compile(rb"\x1b_G(?:a=T,[^;]+,)?m=([01]);([A-Za-z0-9+/=]+)\x1b\\")
+                def pixels():
+                    data = bytearray()
+                    for match in chunks.finditer(term.seen):
+                        if match[0].startswith(b"\x1b_Ga=T"):
+                            data.clear()
+                        data.extend(match[2])
+                        if match[1] == b"0":
+                            raw = zlib.decompress(base64.b64decode(data))
+                            self.assertEqual(len(raw), COLS * CELL_W * ROWS * CELL_H * 4)
+                            if len(set(raw[::4])) > 8:    # includes antialiased glyphs
+                                return True
+                            data.clear()
+                    return False
+                self.assertTrue(term.until(pixels, 10), "no complete Pixel page")
+                term.seen.clear()
+                term.send("r")
+                self.assertTrue(term.until(lambda: b"Beta content." in term.seen, 3))
+                term.send("r")
+                term.seen.clear()
+                term.send("hr")             # Pixel page motion and swap in one input packet
+                self.assertTrue(term.until(lambda: b"Alpha content." in term.seen, 3))
+                write("focus", "beta.md updated\n")
+                self.assertTrue(term.until(lambda: b"Beta content." in term.seen, 3))
+                term.send("q")
+                self.assertTrue(term.until(term.exited, 3))
+                self.assertEqual(term.status, 0)
+            finally:
+                term.close()
+
+    def test_resize_paints_only_the_layout_for_the_new_size(self):
+        # Pixel learns the new size a moment after the page that follows it, and used to draw
+        # that page first: the old layout in the new frame, then the right one.
+        flow = ("# Retry flow\n\n```flow\nclient -->|POST /pay| api -->|enqueue| queue -->|deliver| worker\n"
+                "worker -->|{red: 503, retry}| queue\n```\n")
+        frame = re.compile(rb"\x1b_G(?:a=T,i=\d+,f=32,o=z,s=(\d+),v=(\d+),[^;]*?)?m=([01]);([A-Za-z0-9+/=]*)\x1b\\")
+
+        def frames(seen):
+            out, data, size = [], bytearray(), None
+            for m in frame.finditer(seen):
+                if m[1]:
+                    data.clear()
+                    size = (int(m[1]), int(m[2]))
+                data.extend(m[4])
+                if m[3] == b"0":
+                    out.append((size, zlib.decompress(base64.b64decode(data))))
+                    data.clear()
+            return out
+
+        with tempfile.TemporaryDirectory() as gallery:
+            for name, text in (("flow.md", flow), ("order", "flow.md\n"), ("focus", "flow.md start\n")):
+                with open(os.path.join(gallery, name), "w") as f:
+                    f.write(text)
+            env = dict(os.environ, XDG_CONFIG_HOME=gallery)
+            env.pop("TMUX", None)
+            term = Term([sys.executable, pane.__file__, gallery, "pixel"], env)
+            try:
+                self.assertTrue(term.until(lambda: frames(term.seen), 10), "no Pixel page")
+                term.until(lambda: False, .5)
+                term.seen.clear()
+                # 11 and 13 spare pixels: Pixel draws whole cells, so the frame is 960x720
+                term.resize(60, 20, extra=(11, 13))
+                self.assertTrue(term.until(lambda: frames(term.seen), 10), "no Pixel page after resize")
+                term.until(lambda: False, 1)            # whatever else it paints
+                painted = frames(term.seen)
+                self.assertEqual({size for size, _ in painted}, {(960, 720)})
+                self.assertEqual(len({raw for _, raw in painted}), 1, "painted two different pages")
+                self.assertEqual(len(painted), 1, "painted the same page again")
+                term.send("q")
+                self.assertTrue(term.until(term.exited, 3))
+            finally:
+                term.close()
+
+    def test_the_cells_under_the_image_are_blank_and_each_image_replaces_the_other(self):
+        # Whenever the terminal has no image to show, the cells under it show: not the page the
+        # cells viewer drew, at the size it drew it, with strips it never painted.
+        with tempfile.TemporaryDirectory() as gallery:
+            for name, text in (("alpha.md", "# Alpha\nAlpha content."), ("order", "alpha.md\n"),
+                               ("focus", "alpha.md start\n")):
+                with open(os.path.join(gallery, name), "w") as f:
+                    f.write(text)
+            env = dict(os.environ, XDG_CONFIG_HOME=gallery)
+            env.pop("TMUX", None)
+            term = Term([sys.executable, pane.__file__, gallery, "cells"], env)
+            image = re.compile(rb"\x1b_Ga=T,i=(\d+),")
+            deleted = re.compile(rb"\x1b_Ga=d,d=I,i=(\d+),q=2\x1b\\")
+            try:
+                self.assertTrue(term.until(lambda: b"Alpha content." in term.seen, 5))
+                term.seen.clear()
+                term.send("r")                                  # to Pixel: the cells page stays under it
+                self.assertTrue(term.until(lambda: image.search(term.seen), 10), "no Pixel page")
+                term.seen.clear()
+                term.resize(60, 20)
+                self.assertTrue(term.until(lambda: image.search(term.seen), 10), "no Pixel page after resize")
+                term.until(lambda: False, .5)
+                seen = bytes(term.seen)
+                fill = vw.sgr(vw.tk.FG, vw.tk.BG).encode() + b" " * 60
+                start = image.search(seen).start()
+                for row in range(1, 21):                        # every row of the new grid, before the image
+                    at = seen.find(b"\x1b[%d;1H" % row + fill)
+                    self.assertTrue(0 <= at < start, f"row {row} is not blanked before the image")
+                events = sorted([(m.start(), "image", int(m[1])) for m in image.finditer(seen)]
+                                + [(m.start(), "delete", int(m[1])) for m in deleted.finditer(seen)])
+                if events[0][1] == "delete":                    # the end of the paint before the resize
+                    events.pop(0)
+                self.assertGreaterEqual(len(events), 2)
+                for (_, kind, new), (_, then, old) in zip(events[::2], events[1::2]):
+                    self.assertEqual((kind, then, {new, old}), ("image", "delete", {71, 72}))
+                shown = [i for _, kind, i in events if kind == "image"]
+                self.assertTrue(all(a != b for a, b in zip(shown, shown[1:])), shown)
+                term.send("q")
+                self.assertTrue(term.until(term.exited, 3))
+            finally:
+                term.close()
 
 
 for _r in rd.REGISTRY:

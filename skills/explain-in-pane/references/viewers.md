@@ -6,6 +6,13 @@ gallery folder and one environment variable, and run it from its entry. Nothing 
 skill names a renderer. The two that exist are `cells` (`scripts/viewer.py`) and `pixel`
 (`pixel/viewer.js`).
 
+
+When both built-in renderers are installed and the terminal answers Kitty graphics and cell-size
+queries, `pane.py` keeps both page layouts ready. The cells viewer owns the gallery and keyboard.
+Pixel runs as a native Node guest and supplies a complete graphics frame whenever its view changes.
+Pressing `r` paints the cached destination frame. The first Pixel frame still needs initialization.
+The standalone handoff below also supports other renderers, tmux and terminals without Kitty graphics.
+
 ## Contents
 
 - Registering it

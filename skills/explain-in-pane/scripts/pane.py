@@ -76,7 +76,18 @@ def main():
     # inherit: handlers are reset when the viewer starts.
     signal.signal(signal.SIGINT, lambda *_: None)
     try:
-        return run(gallery, sys.argv[2])
+        name = sys.argv[2]
+        if rd.after("cells") == "pixel" and rd.after("pixel") == "cells" and name in ("pixel", "cells"):
+            import resident
+            _take(os.path.join(gallery, "switch"))
+            _take(os.path.join(gallery, "switch-to"))
+            _write(os.path.join(gallery, "renderer"), name + "\n")
+            result = resident.run(gallery, name)
+            if result is not None:
+                return result
+            with open(os.path.join(gallery, "renderer")) as f:
+                name = f.read().strip()
+        return run(gallery, name)
     finally:
         try:
             with open(pidfile) as f:

@@ -21,7 +21,12 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawn, execFileSync } = require("node:child_process");
 const React = require("react");
-const { createRoot, Box, Text, Path, useRect } = require("@zenbu-labs/pixel");
+const hosted = process.argv[3] === "--hosted";
+const pixel = require(hosted ? "@zenbu-labs/pixel/core" : "@zenbu-labs/pixel");
+const { createRoot, Box, Text, Path, useRect } = pixel;
+const notify = (event) => process.stdout.write(JSON.stringify(event) + "\n");
+let host, generation = 0;
+const arrivals = new Int32Array(new SharedArrayBuffer(4));   // frames the worker has received
 
 const h = React.createElement;
 const GALLERY = path.resolve(process.argv[2] || "");
@@ -336,6 +341,8 @@ const S = {
   names: [], idx: 0, request: null, answer: null, count: "", pending: "",
   cache: new Map(), top: new Map(), size: "", drawing: false, again: false,
   monoAdvance: null, view: null, resumeTo: null, quitting: false, settings: "",
+  want: null,                           // hosted: the size resident.py last announced
+  frame: 0, waits: [],                  // hosted: the newest frame passed on; drawn notices held back
 };
 const scroller = React.createRef();
 const current = () => S.names[S.idx] ?? null;
@@ -405,8 +412,18 @@ async function refresh() {
 }
 
 async function draw() {
+  const drawingGeneration = generation;
   const info = root.info || {};
   if (!info.width || S.quitting) return;
+  // The engine learns a new size a moment after the page that follows it. A page drawn before
+  // then is laid out for the old size and shown at the new one: onResize draws it again. If the
+  // engine never reports the size it was given, draw for the size it has after SIZE_WAIT_MS.
+  const want = S.want;
+  if (hosted && !want.late && (info.width !== want.width || info.height !== want.height)) {
+    want.timer ??= setTimeout(() => { want.late = true; if (want === S.want) refresh(); }, SIZE_WAIT_MS);
+    return;
+  }
+  if (hosted) clearTimeout(want.timer);
   const m = metrics(info, S.monoAdvance);
   const contentW = Math.max(20 * m.cw, info.width - 2 * m.padX - 12);
   const cols = Math.floor(contentW / m.cw);
@@ -426,8 +443,16 @@ async function draw() {
       S.cache.set(name, entry);
     }
   }
-  if (S.quitting) return;               // the bridge stopped because we quit: not an error
+  if (S.quitting || drawingGeneration !== generation) return;
+  const submitted = Atomics.load(arrivals, 0);
   root.render(page(entry, m, contentW, name));
+  if (hosted) pixel.requestIdle(() => {
+    const wait = { generation: drawingGeneration, submitted, name, error: entry?.error, late: false };
+    S.waits.push(wait);
+    setTimeout(() => { wait.late = true; announce(); }, FRAME_WAIT_MS);
+    announce();
+  });
+
   const top = S.top.get(name) || 0;
   setImmediate(() => scroller.current?.scrollTo(top));
   if (S.answer && S.answer.name === name) {
@@ -437,6 +462,21 @@ async function draw() {
     writeAtomic("shown", `${S.answer.token} error ${S.answer.name} is not in the gallery\n`);
     S.answer = null;
   }
+}
+
+// resident.py paints the newest frame when it hears `drawn`. The engine is idle before the frame
+// of the page it has just built reaches the worker, and the frame in hand until then is the old
+// page laid out again at the new size. So the notice waits for a frame that arrived after the
+// render was submitted: it follows that frame's own notice. If the engine sends none because
+// nothing changed, the notice goes out anyway after FRAME_WAIT_MS.
+const FRAME_WAIT_MS = 100, SIZE_WAIT_MS = 250;
+function announce() {
+  S.waits = S.waits.filter((w) => {
+    if (w.generation !== generation) return false;
+    if (S.frame <= w.submitted && !w.late) return true;
+    notify({ drawn: w.generation, name: w.name, error: w.error });
+    return false;
+  });
 }
 
 function page(entry, m, contentW, name) {
@@ -485,6 +525,7 @@ function footer(m, title) {
 function go(i) {
   if (!S.names.length) return;
   S.idx = Math.max(0, Math.min(S.names.length - 1, i));
+  if (hosted) { notify({ select: S.idx }); return; }
   refresh();
 }
 
@@ -540,18 +581,25 @@ function key(k, ctrl) {
   }
 }
 
-const root = createRoot({
-  name: "explain",
-  fonts: useSettings(readSettings()),
-  onKey(e) {
-    if (e.kind === "release") return false;
-    const ctrl = e.mods && e.mods.ctrl;
-    const k = !ctrl && e.text && e.text.length === 1 ? e.text : e.key;
-    key(k, ctrl);
-    return true;
-  },
-  onResize() { poll(); refresh(); },
+let root;
+function startRoot(options) {
+  root = createRoot({
+    ...options,
+    name: "explain",
+    fonts: useSettings(readSettings()),
+    onKey(e) {
+      if (e.kind === "release") return false;
+      const ctrl = e.mods && e.mods.ctrl;
+      const k = !ctrl && e.text && e.text.length === 1 ? e.text : e.key;
+      key(k, ctrl);
+      return true;
+    },
+    onResize() {
+      if (!hosted) poll();
+      refresh();
+    },
 });
+}
 
 // -- swapping renderers ------------------------------------------------------------------
 // `r` writes the page it is on to `resume` and `switch`, then quits: scripts/pane.py starts the
@@ -588,7 +636,42 @@ function cleanup() {
 process.on("exit", cleanup);
 for (const sig of ["SIGTERM", "SIGHUP", "SIGINT"]) process.on(sig, () => { cleanup(); process.exit(0); });
 
-S.settings = settingsStamp();
-loadResume();
-setInterval(poll, POLL_MS);
-poll();
+if (hosted) {
+  const { Worker } = require("node:worker_threads");
+  const dir = process.argv[4], socket = path.join(dir, "host.sock");
+  const size = S.want = JSON.parse(process.argv[5]);
+  const native = require(`@zenbu-labs/pixel-native-${process.platform}-${process.arch}/pixel.node`);
+  pixel.setBinding(native);
+  host = new Worker(path.join(__dirname, "frame-host.js"), {
+    workerData: { socket, size, frame: path.join(dir, "frame"), arrivals: arrivals.buffer },
+  });
+  host.on("message", (message) => {
+    if (message.frame) { S.frame = message.frame; notify({ frame: true }); announce(); return; }
+    startRoot({ engine: new native.PixelEngine(undefined, undefined, process.env,
+      { socket, pane: "explain", name: "explain" }), keyEventTypes: true });
+    require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+      const event = JSON.parse(line);
+      if (event.type === "page") {
+        generation = event.generation;
+        S.names = event.names;
+        S.idx = event.idx;
+        if (event.reset) S.top.set(current(), 0);
+        if (event.settings) reloadSettings();
+        else refresh();
+      } else if (event.type === "key") {
+        S.count = event.count;
+        S.pending = event.pending;
+        key(event.key, event.ctrl);
+      } else {
+        if (event.type === "size") S.want = event;
+        host.postMessage(event);
+      }
+    }).on("close", () => { cleanup(); host.postMessage({ type: "stop" }); root.stop(); process.exit(0); });
+  });
+} else {
+  startRoot({});
+  S.settings = settingsStamp();
+  loadResume();
+  setInterval(poll, POLL_MS);
+  poll();
+}
