@@ -1,5 +1,5 @@
 {
-  "description": "Inside herdr, tell the agent that explain-in-pane can draw explanations in a side pane.",
+  "description": "Inside Rex or herdr, tell the agent that explain-in-pane can draw explanations in a side pane.",
   "hooks": {
     "SessionStart": [
       {

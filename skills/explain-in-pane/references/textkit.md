@@ -1,4 +1,4 @@
-# The viewer, the herdr side and custom drawings
+# The viewer, the multiplexer side and custom drawings
 
 ## Contents
 
@@ -8,13 +8,14 @@
 - Custom drawings in Python
 - The PixelGUI renderer (experimental)
 - Settings: colours, fonts, sizes
-- herdr gotchas
+- Multiplexer notes
 
 ## The scripts
 
 | Script | Does |
 |---|---|
-| `show.py` | Reads Markdown pages (stdin or `.md` files) or `.py` drawings, lays each out at 80, 120 and 200 columns, then hands them to the viewer. `--plain [--cols N,M]` prints them as text instead. |
+| `show.py` | Reads Markdown pages (stdin or `.md` files) or `.py` drawings, lays each out at 80, 120 and 200 columns, then hands them to the viewer. `--plain [--cols N,M]` prints them as text instead. `--keys TEXT` types into the open explain pane and `--read` prints its screen. |
+| `mux.py` | `REGISTRY`, the terminal multiplexers (Rex, herdr), none of them the default: which one holds the agent's pane, and how to open the explain pane beside it, type into it and read it. `mux.py` alone prints the name of the one this shell runs in. A new multiplexer is a class here: see its docstring. |
 | `mdview.py` | The Markdown layout engine. `mdview.py FILE.md --cols 80,120` prints the pages as plain text with their warnings. |
 | `pane.py` | What `show.py` runs in the explain pane: it starts the remembered renderer's viewer, and the next one's when `r` is pressed. |
 | `viewer.py` | The cells viewer. Draws the focused page at the pane's size until the pane is closed. |
@@ -23,7 +24,7 @@
 | `fonts.py` | Finds an installed font family's files, for the PixelGUI renderer. |
 | `pixelbridge.py` | Lays pages out for the PixelGUI viewer, `pixel/viewer.js`. |
 | `textkit.py` | The drawing layer under both: `Canvas`, boxes, arrows, bars, `Raster`. |
-| `session-start.sh` | A session-start hook. Inside herdr it tells the agent that the pane is available. |
+| `session-start.sh` | A session-start hook. Inside a multiplexer it tells the agent that the pane is available. |
 | `example.md` | Every Markdown block, on three pages. |
 | `example_bands.py` | A custom Python drawing: before and after panels with bands. |
 
@@ -42,20 +43,20 @@ Keys, once the pane has focus (nvim style; a count repeats a motion):
 | `Ctrl-d` / `Ctrl-u` | half a page |
 | `Ctrl-f` / `Ctrl-b` | a page |
 | `gg` / `G`, `[N]G` | top / bottom, line N |
-| `q` | quit; herdr closes the pane, and the next `show.py` opens a new one with only its pages |
+| `q` | quit; the multiplexer closes the pane, and the next `show.py` opens a new one with only its pages |
 | `r` | switch to the next installed renderer (the footer names it), on the same page; the choice is remembered |
 
 Arrow keys, PgUp/PgDn and Home/End work too. Mouse: a click on `◀` or `▶` in the footer,
-the wheel scrolls (where herdr passes the mouse through). A page that fails to draw shows
+the wheel scrolls (where the multiplexer passes the mouse through). A page that fails to draw shows
 its error in the pane instead. The viewer loads `mdview` and `textkit` once: after editing
 them, press `q` and show again.
 
 ## The gallery and the pane
 
-`show.py` keys everything on the agent's pane it runs from (`$HERDR_PANE_ID`):
+`show.py` keys everything on the agent's pane it runs from (`$REX_BLOCK` in Rex, `$HERDR_PANE_ID` in herdr):
 
 ```
-$TMPDIR/explain-in-pane/<pane id>/
+$TMPDIR/explain-in-pane/<multiplexer>-<pane id>/
   <title slug>.md   one Markdown page each      order   names, oldest first
   <name>.py         a custom drawing            focus   "<name> <token>" request
   pane              the explain pane's id       shown   "<token> ok|error ..." answer
@@ -67,17 +68,16 @@ $TMPDIR/explain-in-pane/<pane id>/
 Every viewer reads and writes these files the same way; [viewers.md](viewers.md) has the
 protocol. A page is named after its `# Title`, so the same title replaces it in place. The explain pane
 is found by the id in `pane`, and only if it is still in the agent pane's tab; otherwise
-`show.py` splits the agent pane to the right (ratio 0.5, `--no-focus`), labels the new pane
-`explain` and starts `pane.py` there. Whenever it opens a pane, it first empties the gallery,
-so a reopened pane holds only the pages of the new call. Each agent session gets its own
-gallery and pane.
+`show.py` asks the multiplexer to split the agent pane to the right (half, no focus), labels the
+new pane `explain` and starts `pane.py` there. A pane that is open but no longer runs `pane.py`
+is closed first. Whenever it opens a pane, it first empties the gallery, so a reopened pane holds
+only the pages of the new call. Each agent session gets its own gallery and pane.
 
-Pane id for other commands:
+To drive the pane from outside, whatever the multiplexer:
 
 ```bash
-pane=$(cat "${TMPDIR%/}/explain-in-pane/${HERDR_PANE_ID//[^A-Za-z0-9_-]/_}/pane")
-herdr pane send-keys "$pane" l                 # next page, as if the user pressed l
-herdr pane read "$pane" --source visible       # what the pane shows, colour removed
+show.py --keys l        # next page, as if the user pressed l
+show.py --read          # what the pane shows, colour removed (exit 4: no pane is open)
 ```
 
 ## Custom drawings in Python
@@ -147,8 +147,8 @@ Choosing it:
 
 It needs Node, `npm install` in `pixel/` (about 330 MB, with a patched Electron), and a
 terminal with the kitty graphics protocol (Ghostty, kitty, WezTerm). Inside herdr it works
-through herdr. It starts in under 2 s and uses about 370 MB while open. Without the install,
-the footer offers no `r`, and `--renderer pixel` draws with cells and warns. `herdr pane read`
+through herdr; inside Rex it has not been tried. It starts in under 2 s and uses about 370 MB
+while open. Without the install, the footer offers no `r`, and `--renderer pixel` draws with cells and warns. `show.py --read`
 sees nothing in this pane: the page is an image, so check the layout with `--plain`. Its log is
 `~/.local/state/pixel/logs/explain-in-pane-pixel.stderr.log`.
 
@@ -195,14 +195,33 @@ A comment is a line that starts with `#`; a `#` after a value is part of the val
   PixelGUI loads fonts only from files, so a family name is looked for in the font folders
   (`fonts.py`), and its upright weights are loaded. A `.ttc` gives only its first font.
 - The open pane picks a change up within a fraction of a second, on the page it is on.
+## Multiplexer notes
 
-## herdr gotchas
+All multiplexers:
+
+- `show.py` uses whichever multiplexer the agent runs in. When the variables of two are set (one
+  nested in the other), the one whose pane is the agent's nearest ancestor process wins, and
+  `show.py` exits 3 when neither can say.
+- `show.py` opens the pane running `pane.py` itself, so no shell prompt is left and the pane
+  closes when the viewer exits.
+- Use the agent's own pane id (`mux.py` reads it from the environment), not the focused pane,
+  which may not be the agent's.
+- Do not close panes you did not create.
+
+Rex:
+
+- `rex split -- COMMAND` runs the viewer through the login shell's environment but not its
+  interactive startup files. A `node` that only `~/.zshrc` puts on `PATH` is not found, which
+  matters to the pixel renderer.
+- A pane whose program fails right after it starts stays open so the error can be read
+  (`show.py --read`). The next `show.py` closes it and opens a new one.
+- `rex block inspect` exits 3 for a block that is gone. The block ids are `block:<uuid>`, so the
+  gallery's folder is named `rex-block_<uuid>`.
+
+herdr:
 
 - `herdr pane run` types the command into the pane's shell. `show.py` runs the viewer with
-  `exec`, so no shell prompt is left and the pane closes when the viewer exits.
-- `herdr pane current --current` is the focused pane, which may not be the agent's. Use
-  `$HERDR_PANE_ID`.
+  `exec`, so no shell prompt is left.
 - A pane's pty is a little shorter than the height `herdr pane layout` reports (the frame).
   The viewer asks the pty, so this only matters when reading pane rows by number.
 - `herdr pane get <id>` exits 1 with `pane_not_found` for a pane that is gone.
-- Do not close panes you did not create.

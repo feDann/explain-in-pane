@@ -11,7 +11,6 @@ that is not installed counts as DEFAULT, whatever the file says. A renderer's ow
 a section named after it, in config.py's SCHEMA.
 """
 import os
-import shlex
 import sys
 from dataclasses import dataclass
 from typing import Callable, List, Tuple
@@ -98,7 +97,6 @@ def viewer_argv(name, gallery):
     return get(name).command(gallery)
 
 
-def pane_command(name, gallery):
-    """The shell line that runs the pane: pane.py, which starts the viewer and swaps it on `r`."""
-    return (f"exec {shlex.quote(sys.executable)} {shlex.quote(os.path.join(HERE, 'pane.py'))} "
-            f"{shlex.quote(gallery)} {shlex.quote(name)}")
+def pane_argv(name, gallery):
+    """The argv that runs the pane: pane.py, which starts the viewer and swaps it on `r`."""
+    return [sys.executable, os.path.join(HERE, "pane.py"), gallery, name]

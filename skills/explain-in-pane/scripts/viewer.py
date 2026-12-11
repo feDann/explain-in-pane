@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The explain pane: shows the pages sent since it opened, redrawn whenever the pane resizes.
 
-Usage: viewer.py GALLERY_DIR      (show.py starts it inside a herdr pane)
+Usage: viewer.py GALLERY_DIR      (show.py starts it inside a multiplexer pane)
 
 GALLERY_DIR holds the pages (<name>.md, one Markdown page each, or <name>.py, a textkit
 diagram) and:

@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Show pages in this agent session's explain pane, a herdr pane beside the agent's pane.
+"""Show pages in this agent session's explain pane, a pane beside the agent's pane in Rex or herdr.
 
 Usage:
   show.py <<'EOF'              Markdown pages from stdin, each starting with '# Title' (SKILL.md)
   show.py FILE.md|FILE.py ...  pages from files; a .py file is a textkit diagram (render(cols, rows))
-  show.py --plain [--cols N,M] [FILE ...]   print the pages as plain text; herdr not needed
+  show.py --plain [--cols N,M] [FILE ...]   print the pages as plain text; no multiplexer needed
+  show.py --keys TEXT          type TEXT in the open explain pane, as the user would: `l` is the
+                               next page, `h` the previous, `j` and `k` scroll
+  show.py --read               print what the open explain pane shows (cells renderer only)
   show.py --renderer NAME ...  draw with this renderer from now on: one of renderer.py's
                                REGISTRY (cells, and pixel, the experimental PixelGUI viewer in
                                ../pixel). It is remembered, and an open pane switches to it.
@@ -13,16 +16,16 @@ A page whose title is already in the pane replaces it where it is; the first pag
 shown. Once the pane is closed its pages are forgotten: the next call opens a new pane with
 only the pages it gives. Prints nothing on success, except layout warnings worth fixing.
 
-The session is the herdr pane this runs from ($HERDR_PANE_ID). Its gallery is
-$TMPDIR/explain-in-pane/<pane id>/ and remembers the explain pane by id, so a pane of the
-same name elsewhere is never touched. With no explain pane in the agent pane's tab, it splits
-the agent pane to the right (half, focus stays) and starts pane.py there, which runs the
-remembered renderer's viewer and swaps it when `r` is pressed in the pane.
+The session is the pane this runs from, in the multiplexer mux.py finds it in (Rex or herdr,
+whichever holds this process: neither is the default). Its gallery is $TMPDIR/explain-in-pane/<multiplexer>-<pane id>/ and remembers the
+explain pane by id, so a pane of the same name elsewhere is never touched. With no explain pane in
+the agent pane's tab, it splits the agent pane to the right (half, focus stays) and starts pane.py
+there, which runs the remembered renderer's viewer and swaps it when `r` is pressed in the pane.
 
-Exit: 0 shown | 2 usage | 3 not inside herdr | 5 a page cannot be drawn (nothing shown)
+Exit: 0 shown | 2 usage | 3 not inside a multiplexer, or cannot tell which | 4 no explain pane is open (--keys, --read)
+      5 a page cannot be drawn (nothing shown) | 7 a multiplexer command failed
       6 the viewer did not draw within the renderer's start time (10 s, 20 s for pixel)
 """
-import json
 import os
 import re
 import subprocess
@@ -35,6 +38,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import config  # noqa: E402
 import mdview  # noqa: E402
+import mux as mx  # noqa: E402
 import renderer as rd  # noqa: E402
 import textkit as tk  # noqa: E402
 
@@ -91,23 +95,6 @@ def check(items):
     return errors, warnings
 
 
-def herdr(*args):
-    r = subprocess.run(["herdr", *args], capture_output=True, text=True)
-    if r.returncode:
-        raise RuntimeError(f"herdr {' '.join(args)}: {r.stderr.strip() or r.stdout.strip()}")
-    try:
-        return json.loads(r.stdout)["result"]
-    except (ValueError, KeyError, TypeError):
-        return None
-
-
-def tab_of(pane):
-    try:
-        return herdr("pane", "get", pane)["pane"]["tab_id"]
-    except (RuntimeError, KeyError, TypeError, ValueError):
-        return None
-
-
 def write(path, content):
     tmp = os.path.join(os.path.dirname(path), "." + os.path.basename(path) + ".tmp")
     with open(tmp, "w") as f:
@@ -143,28 +130,37 @@ def clear(g):
             os.remove(os.path.join(g, name))
 
 
-def gallery():
-    me = re.sub(r"[^A-Za-z0-9_-]", "_", os.environ["HERDR_PANE_ID"])
+def gallery(mux, me):
+    """The folder of the session whose agent runs in pane `me` of `mux`."""
+    key = re.sub(r"[^A-Za-z0-9_-]", "_", f"{mux.name}-{me}")
     return os.path.join(os.environ.get("TMPDIR", "/tmp").rstrip("/") or "/tmp", "explain-in-pane",
-                        me)
+                        key)
 
 
-def show(items, renderer, switch=False):
-    """Hand the pages to the pane's viewer, opening the pane with `renderer` when it is closed.
-    With `switch`, an open pane that runs another renderer is told to swap to it (`r`)."""
-    me = os.environ["HERDR_PANE_ID"]
-    g = gallery()
-    os.makedirs(g, exist_ok=True)
-
-    my_tab = tab_of(me)
+def remembered(g):
+    """The explain pane's id as the gallery `g` has it, or ''."""
     try:
         with open(os.path.join(g, "pane")) as f:
-            pane = f.read().strip()
+            return f.read().strip()
     except FileNotFoundError:
-        pane = ""
-    if pane and (my_tab is None or tab_of(pane) != my_tab):
+        return ""
+
+
+def show(items, renderer, mux, me, switch=False):
+    """Hand the pages to the pane's viewer, opening the pane with `renderer` when it is closed.
+    `me` is the agent's pane in `mux`. With `switch`, an open pane that runs another renderer is
+    told to swap to it (`r`)."""
+    g = gallery(mux, me)
+    os.makedirs(g, exist_ok=True)
+
+    my_window = mux.window_of(me)
+    pane = remembered(g)
+    if pane and (my_window is None or mux.window_of(pane) != my_window):
         pane = ""
     alive = bool(pane) and pane_alive(g)
+    if pane and not alive:                # a pane that is open but not running the viewer
+        mux.close(pane)
+        pane = ""
     if not alive:                         # the pane was closed: start from these pages only
         clear(g)
 
@@ -182,21 +178,12 @@ def show(items, renderer, switch=False):
             order.append(name)
     write(os.path.join(g, "order"), "\n".join(order) + "\n")
 
-    if not pane:
-        pane = herdr("pane", "split", me, "--direction", "right", "--ratio", "0.5",
-                     "--no-focus")["pane"]["pane_id"]
-        try:
-            herdr("pane", "rename", pane, "explain")
-        except RuntimeError:
-            pass
-        write(os.path.join(g, "pane"), pane + "\n")
-
     if alive and switch and on_screen(g) not in ("", renderer):
         # The viewer quits on `r`, and pane.py starts the renderer in `switch-to` instead of
         # the next one. Ask for the page only once it runs, so the old viewer never starts on
         # a request it would quit in the middle of.
         write(os.path.join(g, "switch-to"), renderer + "\n")
-        herdr("pane", "send-keys", pane, "r")
+        mux.send_keys(pane, "r")
         until = time.time() + 5
         while on_screen(g) != renderer and time.time() < until:
             time.sleep(0.03)
@@ -207,7 +194,8 @@ def show(items, renderer, switch=False):
     token = f"{os.getpid()}-{time.time_ns()}"
     write(os.path.join(g, "focus"), f"{items[0][0]} {token}\n")
     if not alive:
-        herdr("pane", "run", pane, rd.pane_command(renderer, g))
+        pane = mux.open(me, rd.pane_argv(renderer, g), "explain")
+        write(os.path.join(g, "pane"), pane + "\n")
     wait = rd.start_time(renderer, on_screen(g))
     deadline = time.time() + wait
     while time.time() < deadline:
@@ -228,12 +216,50 @@ def show(items, renderer, switch=False):
     return 6
 
 
+def where():
+    """(the multiplexer, the agent's pane), or None after saying why there is no pane to draw in."""
+    try:
+        found = mx.detect(os.environ)
+    except mx.MuxError as e:
+        print(f"{e}: answer in text, or print the drawing with show.py --plain", file=sys.stderr)
+        return None
+    if found is None:
+        print(f"not inside a terminal multiplexer ({', '.join(mx.names())}): answer in text, or "
+              "print the drawing with show.py --plain", file=sys.stderr)
+    return found
+
+
+def drive(keys):
+    """`--keys`: type `keys` in the open explain pane. `--read` (keys is None): print its screen."""
+    found = where()
+    if found is None:
+        return 3
+    mux, me = found
+    try:
+        pane = remembered(gallery(mux, me))
+        if not pane or mux.window_of(pane) is None:
+            print("no explain pane is open: show a page first", file=sys.stderr)
+            return 4
+        if keys is None:
+            sys.stdout.write(mux.read(pane))
+        else:
+            mux.send_keys(pane, keys)
+    except mx.MuxError as e:
+        print(e, file=sys.stderr)
+        return 7
+    return 0
+
+
 def main(argv):
-    plain, widths, files, renderer = False, [100], [], None
+    plain, widths, files, renderer, keys, read = False, [100], [], None, None, False
     it = iter(argv)
     for a in it:
         if a == "--plain":
             plain = True
+        elif a == "--keys":
+            keys = next(it, "")
+        elif a == "--read":
+            read = True
         elif a == "--cols":
             widths = [int(c) for c in next(it, "100").split(",")]
         elif a == "--renderer":
@@ -246,6 +272,11 @@ def main(argv):
             return 2
         else:
             files.append(a)
+    if keys is not None or read:
+        if keys == "" or (keys is not None and read) or plain or renderer is not None or files:
+            print("--keys TEXT and --read each stand alone", file=sys.stderr)
+            return 2
+        return drive(keys)
     if renderer is not None and renderer not in rd.names():
         print(f"--renderer is one of {', '.join(rd.names())}, not {renderer!r}",
               file=sys.stderr)
@@ -279,9 +310,8 @@ def main(argv):
     if errors:
         print("nothing shown:\n" + "\n".join(errors), file=sys.stderr)
         return 5
-    if os.environ.get("HERDR_ENV") != "1" or not os.environ.get("HERDR_PANE_ID"):
-        print("not inside herdr: answer in text, or print the drawing with show.py --plain",
-              file=sys.stderr)
+    found = where()
+    if found is None:
         return 3
     switch = renderer is not None
     if renderer is None:
@@ -296,7 +326,11 @@ def main(argv):
     titles = [t for _, t, *_ in items if t]
     dup = sorted({t for t in titles if titles.count(t) > 1})
     warnings += [f"two pages are titled {t!r}: the last one is kept" for t in dup]
-    code = show(items, renderer, switch)
+    try:
+        code = show(items, renderer, *found, switch)
+    except mx.MuxError as e:
+        print(e, file=sys.stderr)
+        return 7
     if warnings and code == 0:
         print("shown, with layout warnings:\n" + "\n".join("  " + w for w in warnings),
               file=sys.stderr)

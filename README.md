@@ -1,6 +1,6 @@
 # explain-in-pane
 
-An agent skill that draws explanations in a [herdr](https://herdr.dev) pane next to the conversation: flows, call sequences, trees, bars against a limit, tables, and before and after panels. The agent writes a few lines of Markdown, and the pane draws them to fit its width.
+An agent skill that draws explanations in a pane next to the conversation, in Rex or [herdr](https://herdr.dev): flows, call sequences, trees, bars against a limit, tables, and before and after panels. The agent writes a few lines of Markdown, and the pane draws them to fit its width.
 
 > Inspired by [this tweet](https://x.com/amadeus/status/2120673662156354002).
 
@@ -10,13 +10,13 @@ An agent skill that draws explanations in a [herdr](https://herdr.dev) pane next
 - **Fits the pane.** Pages are laid out for the pane's width and redrawn on resize: flows turn vertical, trees turn from boxes top down to boxes left to right and only then become text, panels stack, tables become records. Each page is checked at 80, 120 and 200 columns first, and a cut label or an error comes back naming the line.
 - **Stays browsable.** Pages stay until the pane is closed, with nvim keys and the mouse to browse them. The same `# Title` replaces a page in place. Each agent session gets its own pane, opened beside it without taking focus.
 - **The agent draws on its own** when an answer has several moving parts, and answers in text for short answers. You can also ask: "explain it in the pane".
-- **No dependencies.** Python 3 standard library only. Outside herdr, `show.py --plain` prints the drawing as text.
+- **No dependencies.** Python 3 standard library only. Outside a multiplexer, `show.py --plain` prints the drawing as text.
 
 It is plain instructions and Python scripts, so it is not tied to a model or to an agent harness.
 
 ## Requirements
 
-- [herdr](https://herdr.dev), with the agent running inside it.
+- A terminal multiplexer with the agent running inside it: Rex or [herdr](https://herdr.dev), whichever you use; the skill finds out which. Another one is a small class in [`mux.py`](skills/explain-in-pane/scripts/mux.py): see [Multiplexers](#multiplexers).
 - An agent harness that can run shell commands, and either loads skills (a folder with a `SKILL.md`) or reads an instructions file.
 - A truecolor terminal, and Python 3.9 or newer on macOS or Linux (the viewer uses `termios`).
 
@@ -29,7 +29,7 @@ codex plugin marketplace add feDann/explain-in-pane
 codex plugin add explain-in-pane@explain-in-pane
 ```
 
-Start Codex inside herdr, type `$`, select the explain-in-pane skill, and ask “Draw the renderer switch sequence.” To update your installed plugin after a release:
+Start Codex inside Rex or herdr, type `$`, select the explain-in-pane skill, and ask “Draw the renderer switch sequence.” To update your installed plugin after a release:
 
 ```sh
 codex plugin marketplace upgrade explain-in-pane
@@ -44,22 +44,22 @@ For local development, Codex also discovers the working copy through `.agents/sk
 /plugin install explain-in-pane@explain-in-pane
 ```
 
-**Any harness that loads skills.** Clone the repository, then copy or symlink `skills/explain-in-pane` into the folder your harness loads skills from (for Claude Code, `~/.claude/skills/`). Without the hook, the agent decides from the skill's description, and checks `$HERDR_ENV` to see whether it is inside herdr.
+**Any harness that loads skills.** Clone the repository, then copy or symlink `skills/explain-in-pane` into the folder your harness loads skills from (for Claude Code, `~/.claude/skills/`). Without the hook, the agent decides from the skill's description, and runs `scripts/mux.py` once to see whether it is inside a supported multiplexer.
 
 **Any harness that reads an instructions file.** Add this to it (`AGENTS.md` or the equivalent), with the real path:
 
 ```markdown
-If `$HERDR_ENV` is `1`, you can draw explanations in a pane beside this session. When an answer has
-several moving parts (a flow, a call sequence, quantities against a limit, a before and after, options
-compared), read `/path/to/explain-in-pane/skills/explain-in-pane/SKILL.md`, draw it as it says, and keep
+If `/path/to/explain-in-pane/skills/explain-in-pane/scripts/mux.py` prints a name, you can draw
+explanations in a pane beside this session. When an answer has several moving parts (a flow, a call
+sequence, quantities against a limit, a before and after, options compared), read `/path/to/explain-in-pane/skills/explain-in-pane/SKILL.md`, draw it as it says, and keep
 the text reply to 2 or 3 sentences.
 ```
 
-To wire the hook into another harness, run `skills/explain-in-pane/scripts/session-start.sh` at session start. It prints a short note inside herdr and nothing outside it.
+To wire the hook into another harness, run `skills/explain-in-pane/scripts/session-start.sh` at session start. It prints a short note inside Rex or herdr and nothing outside them.
 
 ## Examples
 
-Each example is a Markdown file in [`docs/examples`](docs/examples). Run it from any herdr pane, or ask the agent to draw something similar.
+Each example is a Markdown file in [`docs/examples`](docs/examples). Run it from any Rex or herdr pane, or ask the agent to draw something similar.
 
 ### A flow
 
@@ -147,6 +147,22 @@ The full format is in [`SKILL.md`](skills/explain-in-pane/SKILL.md), and [`examp
 Press `r` in the pane to draw the same pages with [PixelGUI](https://pixelgui.com) and the kitty graphics protocol: titles, headings, captions and tables get real type sizes in Inter, and the diagrams keep their layout but draw their lines and bars as vector strokes. `r` again goes back, on the same page, and the choice is remembered in `~/.config/explain-in-pane/config.ini`. You can also ask the agent to switch. It needs Node and `npm install` in [`skills/explain-in-pane/pixel`](skills/explain-in-pane/pixel), about 330 MB, and redraws are slower: about 110 ms on resize against 5 ms. Details are in [`references/textkit.md`](skills/explain-in-pane/references/textkit.md).
 
 Renderers are entries in a registry, and the viewers talk to the rest only through files, so another renderer is one entry plus a viewer in any language. [`references/viewers.md`](skills/explain-in-pane/references/viewers.md) has the protocol, and `python3 -m unittest tests.test_viewers` checks every installed viewer against it.
+
+## Multiplexers
+
+Rex and herdr are supported alike, and neither is the default. Each time, `show.py` works out which one the agent runs in and opens the pane with that one's commands. Usually only one of them has set its variables (`$REX_BLOCK`, `$HERDR_PANE_ID`). When both have, because one runs inside the other and its panes inherit the outer one's variables, each is asked which process its pane runs, and the one whose pane is the nearest ancestor of the agent wins. If neither can say, `show.py` exits 3 rather than guess.
+
+`show.py` reaches the multiplexer only through a `Mux` class in [`mux.py`](skills/explain-in-pane/scripts/mux.py), the way it reaches a viewer only through a renderer. A multiplexer needs a command line that can do five things, and the class wraps each one:
+
+| Method | Does |
+|---|---|
+| `present(env)` | Says from environment variables whether the agent runs inside it, and returns the agent's pane id. |
+| `window_of(pane)` | Names the tab that holds a pane, or `None` once the pane is gone. |
+| `open(anchor, argv, label)` | Splits a pane to the right of `anchor`, without taking focus, running `argv` and closing when it exits. |
+| `send_keys(pane, text)` | Types text into a pane. `show.py --keys` and the `r` swap use it. |
+| `read(pane)` | Returns what a pane shows. `show.py --read` uses it. |
+
+Two more methods are optional. `pane_pid(pane)` returns the pid of the process a pane started, and settles which multiplexer holds the agent when several are present. `close(pane)` lets `show.py` remove a pane that stays open after its viewer failed. Subclass `Mux` and add the class to `REGISTRY`, in any position, and the session-start hook and `show.py` find it. `tests/test_mux.py` has a fake one to copy.
 
 ## Settings
 

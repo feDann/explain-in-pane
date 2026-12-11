@@ -1,6 +1,6 @@
 ---
 name: explain-in-pane
-description: Draws an explanation in a herdr pane beside the agent from short Markdown with flow, sequence, bar and tree blocks. The layout fits the pane's width and redraws on resize, and its pages stay browsable with nvim keys until the pane is closed. Use it on your own, without being asked, when the session runs inside herdr and an answer explains something with several moving parts, such as a flow between components, a sequence of calls, a tree (dependencies, an AST, a call tree), quantities against a limit, a before and after, or options compared. Also use it when the user asks to explain, draw or diagram something "in the pane" / "nel pane".
+description: Draws an explanation in a Rex or herdr pane beside the agent from short Markdown with flow, sequence, bar and tree blocks. The layout fits the pane's width and redraws on resize, and its pages stay browsable with nvim keys until the pane is closed. Use it on your own, without being asked, when the session runs inside Rex or herdr and an answer explains something with several moving parts, such as a flow between components, a sequence of calls, a tree (dependencies, an AST, a call tree), quantities against a limit, a before and after, or options compared. Also use it when the user asks to explain, draw or diagram something "in the pane" / "nel pane".
 ---
 
 # Explain in pane
@@ -9,7 +9,7 @@ Write the explanation as Markdown and pipe it to `show.py` in one shell command.
 
 ## When to use it on your own
 
-The pane exists only inside herdr, where `$HERDR_ENV` is `1`. Some harnesses add a session note that says so. If there is none, check the variable once. Draw when the answer has a structure that prose hides:
+The pane exists only inside a terminal multiplexer that `scripts/mux.py` supports, Rex or herdr: it prints the multiplexer's name inside one and nothing outside. Some harnesses add a session note that says so. If there is none, run `<skill-dir>/scripts/mux.py` once. Draw when the answer has a structure that prose hides:
 
 - a flow between components, or calls between services
 - a hierarchy: a dependency tree, an AST, a call tree, a directory layout
@@ -136,8 +136,8 @@ Follow-ups:
 
 - "Fix it" or "that's wrong": send the page again with the same `# Title`.
 - "More detail" on a section: a new page with its own title.
-- "Next", "previous" or "scroll" said to you rather than typed in the pane: `herdr pane send-keys <pane> l`. The pane id command is in the reference.
-- To see what the pane shows: `herdr pane read <pane> --source visible`.
+- "Next", "previous" or "scroll" said to you rather than typed in the pane: `show.py --keys l` types it there (`l` next page, `h` previous, `j` and `k` scroll).
+- To see what the pane shows: `show.py --read`.
 - "Use the pixel renderer" or "go back to the text one": add `--renderer pixel` or `--renderer cells` to the next `show.py` call. It is remembered, and an open pane switches. The user can also press `r` in the pane.
 - Colours, fonts or sizes of the pane ("a light background", "use Georgia", "bigger text"): edit `config.ini` as the reference's Settings section says (`scripts/config.py --init` first if it does not exist), then run `scripts/config.py` and fix what it reports as not used. The open pane redraws by itself. Change only the keys asked for.
 
@@ -146,8 +146,10 @@ Follow-ups:
 | Exit | Meaning | Do |
 |---|---|---|
 | 2 | usage | Fix the call. |
-| 3 | not inside herdr | Answer in text. For the drawing in a code block, pipe the same Markdown to `show.py --plain --cols 100`. |
+| 3 | not inside a terminal multiplexer, or inside two and it cannot tell which holds this session | Answer in text. For the drawing in a code block, pipe the same Markdown to `show.py --plain --cols 100`. |
 | 5 | nothing was shown: the message names the page and line | Fix that line and run again. |
-| 6 | the viewer did not draw in time (10 s, 20 s for pixel) | `herdr pane read <pane> --source visible`. If the pane shows a shell, the viewer did not start: run again. |
+| 4 | `--keys` or `--read`, and no explain pane is open | Show a page first. |
+| 6 | the viewer did not draw in time (10 s, 20 s for pixel) | `show.py --read`. If the pane shows a shell or an error, the viewer did not start: run again. |
+| 7 | the multiplexer's own command failed: the message has its output | Fix what it says, such as a session that is gone, or answer in text. |
 
 For shapes Markdown cannot express, such as bands between columns, a page can be a Python drawing: see [references/textkit.md](references/textkit.md).

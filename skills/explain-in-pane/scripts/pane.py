@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The explain pane's process: runs a viewer, and the next renderer's when `r` asks for it.
 
-Usage: pane.py GALLERY_DIR RENDERER      (show.py starts it inside a herdr pane)
+Usage: pane.py GALLERY_DIR RENDERER      (show.py starts it inside a multiplexer pane)
 
 pane.py starts the viewer with $EXPLAIN_PANE_NEXT set to the renderer `r` swaps to (empty when
 no other one is installed). A viewer asks for the swap by writing `switch` and `resume` (the page

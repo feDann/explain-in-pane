@@ -160,7 +160,7 @@ class Protocol:
 
     def start(self, next_name="other"):
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("HERDR", "TMUX", "TERM", pane.NEXT))}
+               if not k.startswith(("HERDR", "REX", "TMUX", "TERM", pane.NEXT))}
         env.update(TERM="xterm-256color", COLORTERM="truecolor", XDG_CONFIG_HOME=self.cfg)
         if next_name is not None:
             env[pane.NEXT] = next_name
