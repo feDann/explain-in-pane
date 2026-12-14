@@ -31,6 +31,7 @@ import show  # noqa: E402
 
 REX_ENV = {"REX_BLOCK": "block:b1", "REX_SESSION": "session:s1"}
 HERDR_ENV = {"HERDR_ENV": "1", "HERDR_PANE_ID": "w1-2"}
+HERDR_APP_ENV = {"HC_TERMINAL_ID": "t1"}
 
 
 class Fake:
@@ -257,6 +258,64 @@ class TestHerdr(unittest.TestCase):
         m.read("w1-3")
         self.assertEqual(fake.calls, [["pane", "send-keys", "w1-3", "g", "g"],
                                       ["pane", "read", "w1-3", "--source", "visible"]])
+
+
+class TestHerdrApp(unittest.TestCase):
+    # What `herdr-app ls` prints: terminal t1 (the agent) and t2 in tab tb1, in panes p1 and p2.
+    LS = json.dumps({"spaces": [{"id": "sp1", "tabs": [{"id": "tb1", "terminals": [
+        {"terminal": "t1", "pane": "p1"}, {"terminal": "t2", "pane": "p2"}]}]}]})
+
+    def app(self, *replies):
+        """The multiplexer with a fake `herdr-app` that answers `ls` first, then `replies`."""
+        return mx.HerdrApp(HERDR_APP_ENV), Fake(self, "herdr-app", [(self.LS, 0), *replies])
+
+    def test_it_is_found_from_the_desktop_apps_terminal_variable(self):
+        self.assertEqual(mx.HerdrApp.present(HERDR_APP_ENV), "t1")
+        self.assertIsNone(mx.HerdrApp.present({}))
+        self.assertIsInstance(mx.detect(HERDR_APP_ENV)[0], mx.HerdrApp)
+
+    def test_open_splits_the_agents_pane_names_it_and_gives_focus_back(self):
+        m, fake = self.app((json.dumps({"pane": "p3", "terminal": "t3"}), 0), ("{}", 0), ("{}", 0))
+        self.assertEqual(m.open("t1", ["python3", "pane.py", "/a b/g"], "explain"), "t3")
+        calls = fake.calls
+        self.assertEqual(calls[0], ["ls"])
+        self.assertEqual(calls[1][:6], ["do", "pane.split", "--direction", "right", "--pane", "p1"])
+        self.assertEqual(json.loads(calls[1][7]), ["python3", "pane.py", "/a b/g"])
+        self.assertEqual(calls[2], ["do", "pane.rename", "--pane", "p3", "--name", "explain"])
+        self.assertEqual(calls[3], ["do", "pane.focus", "--pane", "p1"])
+
+    def test_open_fails_when_no_pane_shows_the_agent(self):
+        m, fake = self.app()
+        with self.assertRaisesRegex(mx.MuxError, "no pane shows terminal t9"):
+            m.open("t9", ["true"], "explain")
+
+    def test_window_of_is_the_tab_or_none_for_a_terminal_without_a_pane(self):
+        m, fake = self.app()
+        self.assertEqual(m.window_of("t2"), "tb1")
+        self.assertIsNone(m.window_of("t9"))
+
+    def test_close_closes_the_terminals_pane_and_never_raises(self):
+        m, fake = self.app(("", 0))
+        m.close("t2")
+        self.assertEqual(fake.calls[1], ["do", "pane.close", "--pane", "p2"])
+        m, fake = self.app(("", 1))
+        m.close("t2")
+
+    def test_keys_reading_and_the_pid_go_through_hc(self):
+        m = mx.HerdrApp(HERDR_APP_ENV)
+        fake = Fake(self, "hc", [("", 0), ("screen", 0), (json.dumps({"pid": 4242}), 0)])
+        m.send_keys("t2", "gg")
+        self.assertEqual(m.read("t2"), "screen")
+        self.assertEqual(m.pane_pid("t1"), 4242)
+        self.assertEqual(fake.calls, [["keys", "t2", "g", "g"], ["read", "t2"],
+                                      ["get", "t1", "--json"]])
+
+    def test_herdr_inside_the_desktop_app_is_herdr(self):
+        # The herdr TUI in a desktop-app terminal: both sets of variables, herdr's pane is nearer.
+        Fake(self, "herdr", [(json.dumps({"result": {"process_info": {"shell_pid": 80}}}), 0)])
+        Fake(self, "hc", [(json.dumps({"pid": 60}), 0)])
+        with mock.patch.object(mx, "ancestry", return_value=[100, 80, 70, 60, 1]):
+            self.assertEqual(mx.detect({**HERDR_ENV, **HERDR_APP_ENV})[0].name, "herdr")
 
 
 class FakeMux(mx.Mux):

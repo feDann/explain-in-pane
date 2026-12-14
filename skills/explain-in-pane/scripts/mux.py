@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The terminal multiplexers the explain pane can open in: Rex and herdr.
+"""The terminal multiplexers the explain pane can open in: Rex, herdr and the herdr desktop app.
 
 show.py reaches a multiplexer only through a `Mux` in REGISTRY, the way it reaches a viewer only
 through renderer.REGISTRY. A `Mux` answers seven questions, all about panes (Rex calls them blocks):
@@ -175,7 +175,77 @@ class Herdr(Mux):
         return run(["herdr", "pane", "read", pane, "--source", "visible"])
 
 
-REGISTRY = (Rex, Herdr)
+class HerdrApp(Mux):
+    """The Herdr desktop app: terminals run in herdr-core (`hc`), and the window (`herdr-app`)
+    lays them out in panes. A pane id here is the terminal's address (t1x), as $HC_TERMINAL_ID
+    gives it, because `hc` takes it and it stays the same while the window moves panes around;
+    the window's own pane id is looked up when a window command needs it."""
+    name = "herdr-app"
+
+    @classmethod
+    def present(cls, env):
+        return env.get("HC_TERMINAL_ID") or None
+
+    def where(self, terminal):
+        """(app pane id, tab id) of `terminal`, or None when no pane shows it."""
+        for space in json.loads(run(["herdr-app", "ls"])).get("spaces", []):
+            for tab in space.get("tabs", []):
+                for t in tab.get("terminals", []):
+                    if t.get("terminal") == terminal:
+                        return t.get("pane"), tab.get("id")
+        return None
+
+    def pane_pid(self, pane):
+        try:
+            return json.loads(run(["hc", "get", pane, "--json"])).get("pid")
+        except ValueError:
+            return None
+
+    def window_of(self, pane):
+        found = self.where(pane)
+        return found[1] if found else None
+
+    def do(self, command, **args):
+        argv = ["herdr-app", "do", command]
+        for key, value in args.items():
+            argv += ["--" + key, value]
+        out = run(argv)
+        try:
+            return json.loads(out)
+        except ValueError:
+            return {}
+
+    def open(self, anchor, argv, label):
+        found = self.where(anchor)
+        if not found:
+            raise MuxError(f"herdr-app: no pane shows terminal {anchor}")
+        new = self.do("pane.split", direction="right", pane=found[0], argv=json.dumps(argv))
+        try:
+            self.do("pane.rename", pane=new.get("pane", ""), name=label)
+        except MuxError:
+            pass
+        try:   # pane.split has no option to leave focus where it was: give it back
+            self.do("pane.focus", pane=found[0])
+        except MuxError:
+            pass
+        return new["terminal"]
+
+    def close(self, pane):
+        try:
+            found = self.where(pane)
+            if found:
+                self.do("pane.close", pane=found[0])
+        except MuxError:
+            pass
+
+    def send_keys(self, pane, text):
+        run(["hc", "keys", pane, *text])
+
+    def read(self, pane):
+        return run(["hc", "read", pane])     # the screen only: --lines defaults to 0
+
+
+REGISTRY = (Rex, Herdr, HerdrApp)
 
 
 def names():
