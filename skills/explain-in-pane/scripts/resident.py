@@ -72,6 +72,7 @@ class Resident(viewer.Viewer):
         self.save_mode = True
         _write(self.p("renderer"), self.mode + "\n")
         if self.mode == "cells":
+            self.screen = None  # Pixel blanked the underlying cells
             emit("\x1b[?1003l" + DELETE)
         else:
             emit("\x1b[?1003h")
@@ -155,11 +156,8 @@ class Resident(viewer.Viewer):
             self.blank_cells = True
             self.send(type="size", **size)
         name = self.current()
-        try:
-            stamp = os.stat(self.p(name)).st_mtime_ns if name else None
-        except FileNotFoundError:
-            stamp = None
-        key = (tuple(self.names), self.idx, self.request, stamp, size)
+        stamp = viewer.version(self.p(name)) if name else None
+        key = (self.names, self.idx, self.request, stamp, size)
         if settings:
             self.blank_cells = True       # the page's background may have changed
         if self.page != key or settings:
@@ -192,7 +190,7 @@ def run(gallery, mode):
     raw[3] &= ~(termios.ECHO | termios.ICANON)
     raw[0] &= ~termios.IXON
     termios.tcsetattr(0, termios.TCSANOW, raw)
-    live = None
+    live = events = None
     directory = tempfile.TemporaryDirectory(prefix="explain-")
     previous_interrupt = signal.signal(signal.SIGINT, signal.default_int_handler)
     try:
@@ -215,6 +213,7 @@ def run(gallery, mode):
         emit("\x1b[?1049h\x1b[?7l\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[2J")
         if mode == "pixel":
             emit("\x1b[?1003h")
+        events = viewer.ViewerWatch(gallery)
         watch = config.Watch()
         appearance = config.load()[0]
         live.load_resume()
@@ -224,12 +223,14 @@ def run(gallery, mode):
         if pending and not live.feed(pending):
             return 0
         while True:
-            ready = select.select([0, live.proc.stdout], [], [], viewer.POLL)[0]
-            redraw = False
+            ready, resized = events.events(0, live.proc.stdout)
+            if resized:
+                live.screen = None
+            redraw = resized and live.mode == "cells"
             if live.pixel_frame is None and time.monotonic() - live.started > renderer.get("pixel").start:
                 raise BrokenPipeError("Pixel frame host did not start")
             if live.proc.stdout in ready:
-                redraw = live.receive()
+                redraw |= live.receive()
             if 0 in ready:
                 was_cells = live.mode == "cells"
                 data = os.read(0, 4096)
@@ -256,6 +257,8 @@ def run(gallery, mode):
                 _write(live.p("resume"), f"{live.current() or ''}\n{live.request or ''}\n")
         return None
     finally:
+        if events:
+            events.close()
         if live:
             try:
                 live.proc.stdin.close()

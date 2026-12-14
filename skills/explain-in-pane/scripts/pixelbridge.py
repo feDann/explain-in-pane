@@ -114,7 +114,8 @@ def art(cv, height=None):
     """
     hs, vs, corners, heads, diags, rects, rows = {}, {}, [], [], [], [], []
     last = -1
-    for y, r in enumerate(cv.cells[:cv.h if height is None else height]):
+    grid = cv.read_rows(height) if hasattr(cv, "read_rows") else cv.cells[:height]
+    for y, r in enumerate(grid):
         out = []
         for x, (ch, fg, bg, bold) in enumerate(r):
             drawn = True

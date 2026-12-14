@@ -132,6 +132,8 @@ Writing a tree:
 2. Read the result. No output means the page is shown. `shown, with layout warnings` names the lines to fix: fix the ones that matter, such as a cut label, and run again. The same `# Title` replaces the page where it is.
 3. Reply in 2 or 3 sentences: the answer, and what to notice in the pane. Don't retell the pages: with several pages, say how many and which to read first. The first time in a session, add `In the pane: h/l switch pages, j/k scroll, q closes it.` Leave out file paths.
 
+In Rex, run `show.py` from the agent's working directory. It verifies the agent pane for Codex and Claude Code, even when the tool server inherited another tab's IDs. If the drawing is missing, verify the agent's foreground process and tab before retrying. Do not select a different tab to reveal an incorrectly placed drawing. If several panes match, ask which to use and pass the verified full agent IDs as `EXPLAIN_PANE_REX_SESSION` and `EXPLAIN_PANE_REX_BLOCK` for that command.
+
 Follow-ups:
 
 - "Fix it" or "that's wrong": send the page again with the same `# Title`.
@@ -146,7 +148,7 @@ Follow-ups:
 | Exit | Meaning | Do |
 |---|---|---|
 | 2 | usage | Fix the call. |
-| 3 | not inside a terminal multiplexer, or inside two and it cannot tell which holds this session | Answer in text. For the drawing in a code block, pipe the same Markdown to `show.py --plain --cols 100`. |
+| 3 | outside a terminal multiplexer or unable to identify the agent pane | Answer in text. For the drawing in a code block, pipe the same Markdown to `show.py --plain --cols 100`. |
 | 5 | nothing was shown: the message names the page and line | Fix that line and run again. |
 | 4 | `--keys` or `--read`, and no explain pane is open | Show a page first. |
 | 6 | the viewer did not draw in time (10 s, 20 s for pixel) | `show.py --read`. If the pane shows a shell or an error, the viewer did not start: run again. |

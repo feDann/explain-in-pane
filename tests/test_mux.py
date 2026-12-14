@@ -223,6 +223,112 @@ class TestRex(unittest.TestCase):
                 mx.Rex(REX_ENV).send_keys("block:b2", "l")
 
 
+class TestRexAnchor(unittest.TestCase):
+    env = {**REX_ENV, "CODEX_THREAD_ID": "thread"}
+
+    def setUp(self):
+        chain = mock.patch.object(mx, "ancestry", return_value=[100, 80, 1])
+        chain.start()
+        self.addCleanup(chain.stop)
+
+    def test_direct_agent_needs_only_its_inherited_block(self):
+        for marker in ({"CODEX_THREAD_ID": "t"}, {"CLAUDECODE": "1"}):
+            mux = mx.Rex({**REX_ENV, **marker})
+            with mock.patch.object(mx, "run", return_value='{"child":{"pid":80}}') as run:
+                self.assertEqual(mux.resolve_anchor("block:b1"), "block:b1")
+                run.assert_called_once()
+
+    def test_live_shell_in_project_does_not_steal_detached_agent_drawings(self):
+        # Both sessions have the project open. The inherited block is a shell, and
+        # even whoami returns its IDs. Only the second session runs the right agent.
+        def rex(args):
+            if args[1] == "whoami":
+                return json.dumps(dict(host_id="local", session_id="session:s1", block_id="block:b1"))
+            if args[1] == "ls":
+                return json.dumps(dict(sessions=[dict(session_id=s) for s in ("session:s1", "session:s2")]))
+            if args[1:3] == ["block", "ls"]:
+                terminal = dict(placement="placed", host_id="local", creator_name="com.superlogical.terminal")
+                names = ["b1", "other"] if args[4] == "session:s1" else ["b2", "claude"]
+                blocks = [dict(terminal, block_id="block:" + name) for name in names]
+                blocks.append(dict(terminal, block_id="remote", host_id="remote"))
+                blocks.append(dict(terminal, block_id="gone", placement="detached"))
+                return json.dumps(dict(blocks=blocks))
+            if args[1:3] == ["block", "call"]:
+                name = {"block:b1": "zsh", "block:b2": "codex", "block:other": "codex",
+                        "block:claude": "claude"}[args[-2]]
+                cwd = "/different" if args[-2] == "block:other" else os.getcwd()
+                return json.dumps(dict(child=dict(pid=777), foreground=dict(argv0=name, cwd=cwd)))
+            raise AssertionError(args)
+
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(mx, "run", rex):
+            mux, pane = show.where()
+            self.assertEqual((mux.scope, pane), (["-s", "session:s2"], "block:b2"))
+            self.assertTrue(show.gallery(mux, pane).endswith("/rex-block_b2"))
+            self.assertEqual(os.environ["REX_SESSION"], "session:s1")
+
+    def test_actual_process_ancestor_wins_over_directory_match(self):
+        mux = mx.Rex(self.env)
+        terminals = [("s1", "decoy", dict(foreground=dict(name="codex", cwd=os.getcwd()))),
+                     ("s2", "actual", dict(child=dict(pid=80)))]
+        with mock.patch.object(mux, "pane_pid", return_value=None), \
+                mock.patch.object(mux, "_terminals", return_value=terminals):
+            self.assertEqual(mux.resolve_anchor("stale"), "actual")
+            self.assertEqual(mux.scope, ["-s", "s2"])
+
+    def test_unknown_or_ambiguous_agent_stops_before_gallery_access(self):
+        proc = dict(foreground=dict(name="codex", cwd=os.getcwd()))
+        for candidates in ([], [("s1", "block:b1", proc), ("s2", "b2", proc)]):
+            with mock.patch.dict(os.environ, self.env, clear=True), \
+                    mock.patch.object(mx.Rex, "pane_pid", return_value=777), \
+                    mock.patch.object(mx.Rex, "_terminals", return_value=candidates), \
+                    mock.patch.object(show, "gallery", side_effect=AssertionError("touched gallery")), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                for args in (["--read"], ["--keys", "q"], ["-"]):
+                    with mock.patch.object(sys, "stdin", io.StringIO("# Demo\n")):
+                        self.assertEqual(show.main(args), 3)
+                self.assertIn("EXPLAIN_PANE_REX_BLOCK", err.getvalue())
+
+    def test_reuse_is_per_thread_and_requires_the_same_live_agent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(self.env, TMPDIR=tmp)
+            fg = dict(pid=500, name="codex", cwd=os.getcwd())
+            proc = dict(foreground=fg)
+            match = ("session:s2", "block:b2", proc)
+            with mock.patch.object(mx.Rex, "pane_pid", return_value=777), \
+                    mock.patch.object(mx.Rex, "_terminals", return_value=[match]) as scan:
+                self.assertEqual(mx.Rex(env).resolve_anchor("block:b1"), "block:b2")
+                scan.return_value = []
+                with mock.patch.object(mx.Rex, "_process", return_value=proc) as check:
+                    mux = mx.Rex(env)
+                    self.assertEqual(mux.resolve_anchor("block:b1"), "block:b2")
+                    self.assertEqual(mux.session, "session:s2")
+                    check.assert_called_once_with("session:s2", "block:b2")
+                    self.assertEqual(scan.call_count, 1)
+                    other = dict(env, CODEX_THREAD_ID="another-thread")
+                    with self.assertRaises(mx.MuxError):
+                        mx.Rex(other).resolve_anchor("block:b1")
+                    for changed in (dict(pid=501), dict(name="zsh"), dict(cwd="/different")):
+                        check.return_value = dict(foreground={**fg, **changed})
+                        with self.assertRaises(mx.MuxError):
+                            mx.Rex(env).resolve_anchor("block:b1")
+
+    def test_stale_block_with_claude_in_another_tab(self):
+        mux = mx.Rex({**REX_ENV, "CLAUDECODE": "1"})
+        proc = dict(foreground=dict(name="2.1.345", argv0="claude", cwd=os.getcwd()))
+        with mock.patch.object(mx, "run", side_effect=mx.MuxError("block not found")), \
+                mock.patch.object(mux, "_terminals", return_value=[("session:s2", "block:b2", proc)]):
+            self.assertEqual(mux.resolve_anchor("block:b1"), "block:b2")
+            self.assertEqual(mux.session, "session:s2")
+
+    def test_explicit_target_requires_both_ids(self):
+        env = dict(self.env, EXPLAIN_PANE_REX_BLOCK="block:chosen")
+        with self.assertRaises(mx.MuxError):
+            mx.Rex(env).resolve_anchor("block:b1")
+        mux = mx.Rex(dict(env, EXPLAIN_PANE_REX_SESSION="session:chosen"))
+        self.assertEqual(mux.resolve_anchor("block:b1"), "block:chosen")
+        self.assertEqual(mux.scope, ["-s", "session:chosen"])
+
+
 class TestHerdr(unittest.TestCase):
     def herdr(self, *replies):
         fake = Fake(self, "herdr", [(json.dumps({"result": r}) if r is not None else "", s)
@@ -434,6 +540,23 @@ class TestShow(unittest.TestCase):
         with open(os.path.join(self.gallery, "order")) as f:
             self.assertEqual(f.read().split(), ["one.md", "two.md"])
 
+    def test_repeated_markdown_keeps_page_and_order_but_renews_focus(self):
+        self.call()
+        self.alive = True
+        def files():
+            return [os.stat(os.path.join(self.gallery, name)).st_ino
+                    for name in ("order", "one.md", "focus")]
+
+        before = files()
+        self.assertEqual(self.call(), 0)
+        after = files()
+        self.assertEqual(before[:2], after[:2])
+        self.assertNotEqual(before[2], after[2])
+        revised = show.collect([], "# One\nUpdated\n")
+        self.assertEqual(show.show(revised, "cells", self.mux, "p1"), 0)
+        with open(os.path.join(self.gallery, "one.md")) as f:
+            self.assertIn("Updated", f.read())
+
     def test_the_pages_of_a_closed_pane_are_forgotten(self):
         self.call()
         FakeMux.window.pop("p2")              # the user pressed q
@@ -474,6 +597,13 @@ class TestShow(unittest.TestCase):
         self.assertEqual(self.drive("--keys", "l"), (0, "", ""))
         self.assertEqual(FakeMux.keys, [("p2", "l")])
         self.assertEqual(self.drive("--read"), (0, "screen of p2\n", ""))
+
+    def test_keys_and_read_refuse_a_viewer_in_another_tab(self):
+        self.call()
+        FakeMux.window["p2"] = "elsewhere"
+        for args in (("--keys", "q"), ("--read",)):
+            self.assertEqual(self.drive(*args)[0], 4)
+        self.assertEqual(FakeMux.keys, [])
 
     def test_keys_and_read_say_so_when_no_pane_is_open(self):
         for argv in (("--keys", "l"), ("--read",)):

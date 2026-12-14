@@ -96,9 +96,12 @@ class Canvas:
     character another call drew: `check` prints them.
     """
 
+    _blank = (" ", FG, BG, False)
+
     def __init__(self, w, h=0):
         self.w = w
-        self.cells = []
+        self._rows = []
+        self._exposed = False
         self.warnings = []
         self._hits = []
         self._lines = set()           # cells joined_path() drew, so later paths can join them
@@ -108,11 +111,40 @@ class Canvas:
 
     @property
     def h(self):
-        return len(self.cells)
+        return len(self._rows)
+
+    @property
+    def cells(self):
+        """The public mutable grid. Until exposed, untouched cells share one immutable blank."""
+        if not self._exposed:
+            for row in self._rows:
+                for x, cell in enumerate(row):
+                    if cell is self._blank:
+                        row[x] = list(cell)
+            self._exposed = True
+        return self._rows
+
+    @cells.setter
+    def cells(self, rows):
+        self._rows = rows
+        self._exposed = True
+
+    def read_rows(self, height=None):
+        """Rows for drawing consumers. Use cells or at() to modify the grid."""
+        return self._rows[:height]
+
+    def at(self, x, y):
+        """Return one mutable cell without expanding the whole grid."""
+        row = self._rows[y]
+        cell = row[x]
+        if cell is self._blank:
+            cell = row[x] = list(cell)
+        return cell
 
     def _grow(self, h):
-        while len(self.cells) < h:
-            self.cells.append([[" ", FG, BG, False] for _ in range(self.w)])
+        while len(self._rows) < h:
+            self._rows.append([list(self._blank) for _ in range(self.w)] if self._exposed
+                              else [self._blank] * self.w)
 
     # -- low level ---------------------------------------------------------------
     def put(self, x, y, ch, fg=None, bg=None, bold=False):
@@ -120,8 +152,13 @@ class Canvas:
             if ch != " ":
                 self._hits.append(("clip", x, y, ch, ""))
             return
-        self._grow(y + 1)
-        c = self.cells[y][x]
+        if y >= len(self._rows):
+            self._grow(y + 1)
+        row = self._rows[y]
+        c = row[x]
+        if c is self._blank:
+            row[x] = [ch, FG if fg is None else fg, BG if bg is None else bg, bold]
+            return
         if ch != " " and c[0] != " " and c[0] != ch:
             self._hits.append(("over", x, y, ch, c[0]))
         c[0] = ch
@@ -248,7 +285,7 @@ class Canvas:
         def mark(p, ch):
             x, y = p
             if 0 <= x < self.w and 0 <= y < self.h:
-                self.cells[y][x][0] = ch
+                self.at(x, y)[0] = ch
 
         for a, b, c in zip(pts, pts[1:], pts[2:]):
             ch = corners.get(frozenset((side(b, a), side(b, c))))
@@ -279,9 +316,9 @@ class Canvas:
             d = {_towards(seq[j], seq[j + 1])}
             d.add(_towards(seq[j], seq[j - 1]) if j else OPP[_towards(seq[0], seq[1])])
             if (px, py) in self._lines and 0 <= py < self.h and 0 <= px < self.w:
-                d |= set(DIRS.get(self.cells[py][px][0], ""))
-                self.cells[py][px][0] = JOIN.get(frozenset(d), "┼")
-                self.cells[py][px][1] = color
+                d |= set(DIRS.get(self._rows[py][px][0], ""))
+                self._rows[py][px][0] = JOIN.get(frozenset(d), "┼")
+                self._rows[py][px][1] = color
             else:
                 self.put(px, py, JOIN.get(frozenset(d), "─"), color)
                 self._lines.add((px, py))
@@ -339,7 +376,7 @@ class Canvas:
         """Red limit line in column x from row y1 to y2, label centred on the row above."""
         for yy in range(y1, y2 + 1):
             self._grow(yy + 1)
-            bg = self.cells[yy][x][2] if 0 <= x < self.w else None
+            bg = self._rows[yy][x][2] if 0 <= x < self.w else None
             self.put(x, yy, "┃", RED, bg)
         self._report("cap_line", x, y1)
         if label:
@@ -360,7 +397,7 @@ class Canvas:
     def ansi_rows(self):
         """One string per row, each exactly `w` cells, reset at the end."""
         rows = []
-        for row in self.cells:
+        for row in self._rows:
             out, last = [], None
             for ch, fg, bg, bold in row:
                 key = (fg, bg, bold)
@@ -375,7 +412,7 @@ class Canvas:
         return rows
 
     def plain(self):
-        return "\n".join("".join(c[0] for c in row).rstrip() for row in self.cells)
+        return "\n".join("".join(c[0] for c in row).rstrip() for row in self._rows)
 
 
 class Raster:

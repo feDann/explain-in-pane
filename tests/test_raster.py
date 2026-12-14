@@ -8,6 +8,22 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "skills", "expl
 import textkit as tk
 
 
+class CanvasTests(unittest.TestCase):
+    def test_blank_cells_are_independently_mutable_even_after_growth(self):
+        cv = tk.Canvas(4, 2)
+        cv.at(1, 0)[0] = "A"
+        cv.put(2, 1, "B", tk.GREEN)
+        before = cv.ansi_rows()
+        grid = cv.cells
+        self.assertEqual(cv.ansi_rows(), before)
+        grid[0][0][0] = "C"
+        cv.put(3, 3, "D")
+        grid[2][1][0] = "E"
+        self.assertEqual(cv.plain(), "CA\n  B\n E\n   D")
+        self.assertEqual(grid[1][2][1], tk.GREEN)
+        self.assertTrue(all(isinstance(cell, list) for row in grid for cell in row))
+
+
 class RasterTests(unittest.TestCase):
     def test_coverage_and_compositing(self):
         raster = tk.Raster(0, 0, 7, 3)

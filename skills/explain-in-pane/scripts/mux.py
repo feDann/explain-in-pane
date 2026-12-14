@@ -2,13 +2,14 @@
 """The terminal multiplexers the explain pane can open in: Rex, herdr and the herdr desktop app.
 
 show.py reaches a multiplexer only through a `Mux` in REGISTRY, the way it reaches a viewer only
-through renderer.REGISTRY. A `Mux` answers seven questions, all about panes (Rex calls them blocks):
+through renderer.REGISTRY. A `Mux` answers these questions, all about panes (Rex calls them blocks):
 
   present(env)                 The agent's own pane id when `env` says the agent runs inside this
                                multiplexer, else None. Reads `env` only and runs nothing.
+  resolve_anchor(pane)         Verify or replace the inherited id before using a gallery.
   pane_pid(pane)               The pid of the process `pane` started (its shell), or None when the
-                               multiplexer does not say. Asked only when more than one multiplexer
-                               is present.
+                               multiplexer does not say. Used for nested multiplexers and Rex
+                               anchor verification.
   window_of(pane)              The id of the tab that holds `pane`, or None once the pane is gone.
   open(anchor, argv, label)    A new pane to the right of `anchor`, half its width, that does not
                                take focus, runs `argv` and closes when it exits. Returns its id.
@@ -63,6 +64,10 @@ class Mux:
     def present(cls, env):
         raise NotImplementedError
 
+    def resolve_anchor(self, pane):
+        """Called by show.py, leaving the session-start probe cheap."""
+        return pane
+
     def pane_pid(self, pane):
         """None: this multiplexer cannot say which process a pane runs."""
         return None
@@ -87,18 +92,140 @@ class Rex(Mux):
     """Rex: `rex` finds its server through $REX_SERVER, and a pane is a block."""
     name = "rex"
 
+    def __init__(self, env):
+        super().__init__(env)
+        self.session = env.get("REX_SESSION")
+
     @classmethod
     def present(cls, env):
         return env.get("REX_BLOCK") or None
 
     @property
     def scope(self):
-        session = self.env.get("REX_SESSION")
-        return ["-s", session] if session else []
+        return ["-s", self.session] if self.session else []
+
+    @staticmethod
+    def _process(session, pane):
+        scope = ["-s", session] if session else []
+        try:
+            return json.loads(run(["rex", "block", "call", *scope, "-b", pane, "process"]))
+        except MuxError as e:
+            if "not found" in str(e) and "command not found" not in str(e):
+                return {}  # stale inherited block, or a terminal closed during lookup
+            raise
 
     def pane_pid(self, pane):
-        out = run(["rex", "block", "call", *self.scope, "-b", pane, "process"])
-        return (json.loads(out).get("child") or {}).get("pid")
+        return (self._process(self.session, pane).get("child") or {}).get("pid")
+
+    def _terminals(self):
+        """Pids and working directories are meaningful only on the same host."""
+        host = json.loads(run(["rex", "whoami", "--json"]))["host_id"]
+        if not host:
+            raise MuxError("Rex did not identify this host")
+        for item in json.loads(run(["rex", "ls", "--json"]))["sessions"]:
+            session = item["session_id"]
+            listing = json.loads(run(["rex", "block", "ls", "-s", session, "--json"]))
+            for b in listing["blocks"]:
+                if (b.get("placement") == "placed" and b.get("host_id") == host
+                        and b.get("creator_name") == "com.superlogical.terminal"):
+                    block = b["block_id"]
+                    yield session, block, self._process(session, block)
+
+    def _binding(self):
+        """A detached Codex thread can reuse its match while the same agent is running."""
+        thread = self.env.get("CODEX_THREAD_ID")
+        if not thread:
+            return None
+        import hashlib
+        import tempfile
+        key = json.dumps([self.env.get("REX_SERVER"), thread, os.getcwd()])
+        digest = hashlib.sha256(key.encode()).hexdigest()
+        return os.path.join(self.env.get("TMPDIR") or tempfile.gettempdir(),
+                            "explain-in-pane", "thread-" + digest)
+
+    @staticmethod
+    def _remember(path, target):
+        if not path or not target[2]:
+            return
+        import tempfile
+        try:
+            parent = os.path.dirname(path)
+            os.makedirs(parent, exist_ok=True)
+            with tempfile.NamedTemporaryFile("w", dir=parent, delete=False) as f:
+                json.dump(target, f)
+            os.replace(f.name, path)
+        except OSError:
+            pass  # optional, scan again on the next request
+
+    @staticmethod
+    def _matches(fg, agent):
+        return (any(os.path.basename(fg.get(k) or "") == agent for k in ("argv0", "name"))
+                and fg.get("cwd") and os.path.realpath(fg["cwd"]) == os.getcwd())
+
+    def _bound_block(self, path, agent):
+        if not path:
+            return None
+        try:
+            with open(path) as f:
+                session, block, pid = json.load(f)
+        except (OSError, ValueError, TypeError):
+            return None
+        if not (isinstance(session, str) and session.startswith("session:") and
+                isinstance(block, str) and block.startswith("block:") and isinstance(pid, int)):
+            return None
+        fg = self._process(session, block).get("foreground") or {}
+        if fg.get("pid") == pid and self._matches(fg, agent):
+            self.session = session
+            return block
+        return None
+
+    def resolve_anchor(self, pane):
+        """An agent's tool server can inherit a live Rex block from an unrelated tab."""
+        session = self.env.get("EXPLAIN_PANE_REX_SESSION")
+        block = self.env.get("EXPLAIN_PANE_REX_BLOCK")
+        if session is not None or block is not None:
+            if not ((session or "").startswith("session:") and (block or "").startswith("block:")):
+                raise MuxError("set both EXPLAIN_PANE_REX_SESSION and EXPLAIN_PANE_REX_BLOCK "
+                               "to full Rex ids")
+            self.session = session
+            return block
+
+        if self.env.get("CODEX_THREAD_ID") or self.env.get("CODEX_SESSION_ID"):
+            agent = "codex"
+        elif self.env.get("CLAUDECODE") or self.env.get("CLAUDE_CODE_ENTRYPOINT"):
+            agent = "claude"
+        else:
+            return pane  # ordinary shell invocation
+
+        try:
+            chain = ancestry(os.getpid())
+            if self.pane_pid(pane) in chain:
+                return pane
+
+            # A detached tool server has no terminal in its ancestry. The selected
+            # tab, whoami's inherited ids and a shell in the same directory can
+            # all point to the wrong place. Require a unique foreground agent.
+            binding = self._binding()
+            bound = self._bound_block(binding, agent)
+            if bound:
+                return bound
+            matches = []
+            for session, block, proc in self._terminals():
+                if (proc.get("child") or {}).get("pid") in chain:
+                    self.session = session
+                    return block
+                fg = proc.get("foreground") or {}
+                if self._matches(fg, agent):
+                    matches.append((session, block, fg.get("pid")))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            raise MuxError(f"cannot verify the Rex agent pane: {e}") from e
+        if len(matches) != 1:
+            raise MuxError(f"found {len(matches)} Rex panes running {agent} in {os.getcwd()}. "
+                           "Set EXPLAIN_PANE_REX_SESSION and EXPLAIN_PANE_REX_BLOCK "
+                           "to the intended agent's full ids")
+        self._remember(binding, matches[0])
+        self.session, block, _ = matches[0]
+        return block
 
     def window_of(self, pane):
         try:

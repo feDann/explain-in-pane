@@ -152,6 +152,10 @@ Renderers are entries in a registry, and the viewers talk to the rest only throu
 
 Rex and herdr are supported alike, and neither is the default. Each time, `show.py` works out which one the agent runs in and opens the pane with that one's commands. The herdr desktop app is a multiplexer of its own (`herdr-app` and `hc` instead of `herdr`). Usually only one of them has set its variables (`$REX_BLOCK`, `$HERDR_PANE_ID`, `$HC_TERMINAL_ID` for the desktop app). When both have, because one runs inside the other and its panes inherit the outer one's variables, each is asked which process its pane runs, and the one whose pane is the nearest ancestor of the agent wins. If neither can say, `show.py` exits 3 rather than guess.
 
+In Rex, Codex and Claude Code can run commands through a service whose inherited pane belongs to another tab. Before drawing, reading or sending keys, `show.py` checks whether the pane's process is an ancestor of the command. For detached commands it looks for a single local terminal running the same agent in the same working directory. Codex threads remember a match under the temporary gallery directory and recheck the foreground process ID, agent and working directory before reusing it. The selected tab never decides the target.
+
+If no unique match can be established, `show.py` exits 3. To explicitly select a verified agent pane, set both `EXPLAIN_PANE_REX_SESSION` and `EXPLAIN_PANE_REX_BLOCK` to its full Rex IDs for that command. Plain shell calls still use the shell's inherited Rex IDs.
+
 `show.py` reaches the multiplexer only through a `Mux` class in [`mux.py`](skills/explain-in-pane/scripts/mux.py), the way it reaches a viewer only through a renderer. A multiplexer needs a command line that can do five things, and the class wraps each one:
 
 | Method | Does |
@@ -162,7 +166,7 @@ Rex and herdr are supported alike, and neither is the default. Each time, `show.
 | `send_keys(pane, text)` | Types text into a pane. `show.py --keys` and the `r` swap use it. |
 | `read(pane)` | Returns what a pane shows. `show.py --read` uses it. |
 
-Two more methods are optional. `pane_pid(pane)` returns the pid of the process a pane started, and settles which multiplexer holds the agent when several are present. `close(pane)` lets `show.py` remove a pane that stays open after its viewer failed. Subclass `Mux` and add the class to `REGISTRY`, in any position, and the session-start hook and `show.py` find it. `tests/test_mux.py` has a fake one to copy.
+Three more methods are optional. `resolve_anchor(pane)` can verify or correct the inherited pane and session before gallery access. `pane_pid(pane)` returns the pid of the process a pane started, and settles which multiplexer holds the agent when several are present. `close(pane)` lets `show.py` remove a pane that stays open after its viewer failed. Subclass `Mux` and add the class to `REGISTRY`, in any position, and the session-start hook and `show.py` find it. `tests/test_mux.py` has a fake one to copy.
 
 ## Settings
 

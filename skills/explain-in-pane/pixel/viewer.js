@@ -356,12 +356,20 @@ function Probe({ size, onAdvance }) {          // measures the monospace font's 
     h(Text, { ref, style: { fontFamily: MONO, fontSize: size, color: T.bg, wrap: false } }, "0".repeat(100)));
 }
 
+function pageStamp(name) {
+  try {
+    const st = fs.statSync(p(name), { bigint: true });
+    return `${st.ino} ${st.mtimeNs} ${st.size}`;
+  } catch { return ""; }
+}
+
 function poll() {
   const stamp = settingsStamp();
   if (stamp !== S.settings) {
     S.settings = stamp;
     reloadSettings();
   }
+  const line = read("focus").trim(); // published last, so read it before the order
   const names = read("order").split(/\s+/).filter((n) => n && fs.existsSync(p(n)));
   let changed = false;
   if (names.join(" ") !== S.names.join(" ")) {
@@ -374,7 +382,6 @@ function poll() {
     if (S.names.includes(S.resumeTo)) S.idx = S.names.indexOf(S.resumeTo);
     S.resumeTo = null;
   }
-  const line = read("focus").trim();
   if (line && line !== S.request) {
     S.request = line;
     const [name, token] = line.split(" ");
@@ -390,10 +397,7 @@ function poll() {
   if (size !== S.size && info.width) { S.size = size; changed = true; }
   const name = current();
   if (name) {
-    let mtime = 0;
-    try { mtime = fs.statSync(p(name)).mtimeMs; } catch {}
-    const hit = S.cache.get(name);
-    if (!hit || hit.mtime !== mtime) changed = true;
+    if (S.currentStamp !== pageStamp(name)) changed = true;
   }
   if (changed) refresh();
 }
@@ -431,17 +435,24 @@ async function draw() {
   const name = current();
   let entry = null;
   if (name) {
-    let mtime = 0;
-    try { mtime = fs.statSync(p(name)).mtimeMs; } catch {}
-    entry = S.cache.get(name);
-    if (!entry || entry.mtime !== mtime || entry.cols !== cols || entry.rows !== rows) {
+    const stamp = pageStamp(name);
+    // Match the cells cache. Height matters only for custom Python drawings.
+    const markdown = name.endsWith(".md");
+    const key = markdown ? `${cols}:${name}` : name;
+    entry = S.cache.get(key);
+    S.cache.delete(key);
+    if (!entry || entry.stamp !== stamp || entry.cols !== cols || (!markdown && entry.rows !== rows)) {
+      const settings = GEN;
       try {
-        entry = { mtime, cols, rows, plan: await bridge.plan(p(name), cols, rows), error: null };
+        entry = { stamp, cols, rows, plan: await bridge.plan(p(name), cols, rows), error: null };
       } catch (e) {
-        entry = { mtime, cols, rows, plan: null, error: e.message, trace: e.trace || "" };
+        entry = { stamp, cols, rows, plan: null, error: e.message, trace: e.trace || "" };
       }
-      S.cache.set(name, entry);
+      if (settings !== GEN) return; // a settings reload invalidated this in-flight plan
     }
+    S.cache.set(key, entry);
+    if (S.cache.size > 16) S.cache.delete(S.cache.keys().next().value);
+    S.currentStamp = stamp;
   }
   if (S.quitting || drawingGeneration !== generation) return;
   const submitted = Atomics.load(arrivals, 0);
@@ -672,6 +683,14 @@ if (hosted) {
   startRoot({});
   S.settings = settingsStamp();
   loadResume();
+  // Native events cut latency for atomic gallery writes. Keep the timer for
+  // settings, in-place changes and filesystems without notifications.
+  try {
+    const watcher = fs.watch(GALLERY, (_, name) => {
+      if (!name || name === "focus" || name === "order" || name === current()) poll();
+    });
+    watcher.on("error", () => watcher.close());
+  } catch {}
   setInterval(poll, POLL_MS);
   poll();
 }

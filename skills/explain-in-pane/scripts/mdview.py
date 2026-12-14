@@ -47,6 +47,8 @@ SPACE = (" ", FG, None, False)
 
 def inline(s, fg=FG, bold=False, warn=None):
     """Characters of `s` styled by **bold**, `code` and {colour: text}; \\ escapes."""
+    if "{" not in s and "**" not in s and "`" not in s and "\\" not in s:
+        return [(c, fg, None, bold) for c in s]
     out, stack, code, i = [], [], False, 0
     while i < len(s):
         c = s[i]
@@ -648,7 +650,7 @@ def parse_flow(b):
 def _label_on_line(cv, seq, text, color):
     """Write ` text ` over the straight middle of a drawn path. False when it does not fit."""
     own = cv._lines
-    row = [p for p in seq[1:-1] if p in own and 0 <= p[1] < cv.h and cv.cells[p[1]][p[0]][0] == "─"]
+    row = [p for p in seq[1:-1] if p in own and 0 <= p[1] < cv.h and cv.at(*p)[0] == "─"]
     rows = {}
     for p in row:
         rows.setdefault(p[1], []).append(p[0])
@@ -665,7 +667,7 @@ def _label_on_line(cv, seq, text, color):
                 x0 = a + (b - a + 1 - len(s)) // 2
                 chars = [SPACE] + list(text) + [SPACE]
                 for i, (ch, fg, bg, bold) in enumerate(chars):
-                    cv.cells[yy][x0 + i] = [ch, color if fg == MUTED else fg, BG, bold]
+                    cv.at(x0 + i, yy)[:] = [ch, color if fg == MUTED else fg, BG, bold]
                     own.discard((x0 + i, yy))
                 return True
     return False
@@ -899,7 +901,7 @@ def d_seq(cv, b, x, y, width, notes):
         top = y + 1 + (hh - 2 - len(p["lines"])) // 2
         for i, ln in enumerate(p["lines"]):
             put_line(cv, p["x"] - len(ln) // 2, top + i, ln)
-        cv.cells[y + hh - 1][p["x"]][0] = "┬"
+        cv.at(p["x"], y + hh - 1)[0] = "┬"
     y0 = y = y + hh
     y += 1
     text = set()                                   # cells of labels: no lifeline there
@@ -954,7 +956,7 @@ def d_seq(cv, b, x, y, width, notes):
     for p in parts:                                # lifelines, only where nothing is drawn
         for yy in range(y0, y + 1):
             cv._grow(yy + 1)
-            c = cv.cells[yy][p["x"]]
+            c = cv.at(p["x"], yy)
             if c[0] == " " and c[2] == BG and (p["x"], yy) not in text:
                 cv.put(p["x"], yy, "│", DIM)
     return y + 1
@@ -1181,14 +1183,14 @@ class TopLayout:
                 continue
             px, top = x + n.x + n.w // 2, y + self.ys[n.d]
             bottom, bus = top + n.h - 1, top + self.levels[n.d]
-            edge = cv.cells[bottom][px]                # the border cell the connector leaves from
+            edge = cv.at(px, bottom)                # the border cell the connector leaves from
             stroke = edge[1]
             edge[0] = " "
             for c in n.children:
                 cx = x + c.x + c.w // 2
                 cv.joined_path([(px, bottom), (px, bus), (cx, bus), (cx, bus + 1)],
                                TREE_GUIDE, head=False)
-                cv.cells[bus + 1][cx][0] = "┴"
+                cv.at(cx, bus + 1)[0] = "┴"
             edge[0], edge[1] = "┬", stroke
 
 
@@ -1253,14 +1255,14 @@ class LeftLayout:
                 continue
             right, row = x + self.colx[n.d] + n.w - 1, y + n.y + n.h // 2
             bus, left = x + self.colx[n.d + 1] - 2, x + self.colx[n.d + 1]
-            edge = cv.cells[row][right]                    # the border cell the connector leaves
+            edge = cv.at(right, row)                    # the border cell the connector leaves
             stroke = edge[1]
             edge[0] = " "
             for c in n.children:
                 to = y + c.y + c.h // 2
                 cv.joined_path([(right, row), (bus, row), (bus, to), (left, to)],
                                TREE_GUIDE, head=False)
-                cv.cells[to][left][0] = "┤"
+                cv.at(left, to)[0] = "┤"
             edge[0], edge[1] = "├", stroke
 
 
@@ -1357,10 +1359,9 @@ def d_panels(cv, b, x, y, width, notes):
         cv.box(px, y, pw, ph + 4, "", stroke=color, bg=BG)
         head = [SPACE] + cut(inline(title, color, True), pw - 6) + [SPACE]
         for i, (ch, fg, _, bold) in enumerate(head):          # replaces part of the border
-            cv.cells[y][px + 2 + i] = [ch, fg, BG, bold]
-        for yy in range(min(h, sub.h)):
-            for xx in range(sub.w):
-                ch, fg, bg, bold = sub.cells[yy][xx]
+            cv.at(px + 2 + i, y)[:] = [ch, fg, BG, bold]
+        for yy, row in enumerate(sub.read_rows(h)):
+            for xx, (ch, fg, bg, bold) in enumerate(row):
                 if ch != " " or bg != BG:
                     cv.put(px + 2 + xx, y + 2 + yy, ch, fg, bg, bold)
         if not side:

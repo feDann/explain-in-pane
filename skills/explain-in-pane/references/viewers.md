@@ -48,7 +48,9 @@ in `SCHEMA` in `scripts/config.py`: see Settings.
 it again whenever it quits on `r`.
 
 1. **Draw the current page** at the terminal's size, and again when the size changes, when the
-   page's file changes, or when `order` changes. Look at the gallery about every 100 ms.
+   page's file changes, or when `order` changes. The built-in viewers watch the gallery for
+   changes and also check about every 100 ms for in-place edits or missed events. A viewer
+   can use polling alone.
 2. **Answer each request.** A `focus` line other than the last one handled is a request: go to
    that page, at its top, draw it, then write `shown`. A page that is not in `order`, or that
    fails to draw, is answered with an error; a page that fails to draw also shows the error in
@@ -69,6 +71,9 @@ it again whenever it quits on `r`.
    Settings.
 
 Write every file through a temporary file and a rename, so no reader sees half of it.
+`show.py` publishes pages and any change to `order` before `focus`. Read `focus` first, then
+check membership against `order`. An identical Markdown page can keep its file and modification
+time. Always handle a new focus token, even when the page is already on screen.
 
 ## The gallery files
 
@@ -114,6 +119,10 @@ can start `scripts/pixelbridge.py`, as `pixel/viewer.js` does: one JSON request 
 page's path and the columns it has, and one plan per line back, with the text blocks as styled
 text and the drawings as geometry in cell units. Its docstring and `art()` describe the plan.
 
+The built-in viewers keep up to 16 recent layouts. Markdown depends on the page, settings
+and column count. The visible height only changes which rows fit. Python drawings receive
+both dimensions, so resizing in either direction calls their `render(cols, rows)` again.
+
 ## Checking it
 
 ```bash
@@ -124,3 +133,11 @@ It runs every installed renderer in `REGISTRY` in a pseudo terminal that answers
 terminal queries, with a `config.ini` of its own, and checks points 2 to 5 through the gallery
 files, and that it keeps answering after `config.ini` changes. A renderer that is not installed
 is skipped.
+
+Run `python3 scripts/benchmark.py` from the checkout to measure the cells viewer. It alternates
+between two warm pages in a pseudo-terminal, timing from the start of the `focus` write until
+the full footer arrives and until the matching `shown` reply is read. It also measures validation
+and replacement of a changed flow through `show.show` with a simulated multiplexer, then times
+layout separately. Each result reports the median and 95th percentile of 30 samples after two
+warmups. These measurements exclude interpreter startup, external multiplexer commands, terminal
+display refresh and Pixel graphics transmission.

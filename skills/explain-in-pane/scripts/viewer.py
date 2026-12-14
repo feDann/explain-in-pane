@@ -21,21 +21,56 @@ Mouse: click the arrows in the footer; the wheel scrolls.
 The colours are the user's [colors] in config.ini: when the file changes, the viewer imports
 textkit and mdview again and redraws.
 """
+from collections import OrderedDict
 import importlib
 import os
-import select
 import signal
 import sys
 import termios
+import time
 import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import config  # noqa: E402
+from gallerywatch import GalleryWatch, write  # noqa: E402
 import mdview  # noqa: E402
 import textkit as tk  # noqa: E402
 
-POLL = 0.1           # seconds between looks at the gallery and config.ini
+POLL = 0.1           # fallback for in-place edits, settings and unsupported filesystems
+LAYOUTS = 16         # bound memory even during continuous horizontal resizing
+
+
+def version(path):
+    try:
+        st = os.stat(path)
+        return st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size
+    except FileNotFoundError:
+        return None
+
+
+class ViewerWatch:
+    """Wait for gallery changes, terminal input, SIGWINCH or a renderer in one select."""
+    def __init__(self, path):
+        self.gallery = GalleryWatch(path)
+        self.read_fd, self.write_fd = os.pipe()
+        os.set_blocking(self.write_fd, False)
+        self.previous_fd = signal.set_wakeup_fd(self.write_fd)
+        self.previous_handler = signal.signal(signal.SIGWINCH, lambda *_: None)
+
+    def events(self, *readers):
+        ready = self.gallery.wait([self.read_fd, *readers], POLL)
+        resized = self.read_fd in ready
+        if resized:
+            os.read(self.read_fd, 512)
+        return ready, resized
+
+    def close(self):
+        signal.signal(signal.SIGWINCH, self.previous_handler)
+        signal.set_wakeup_fd(self.previous_fd)
+        os.close(self.read_fd)
+        os.close(self.write_fd)
+        self.gallery.close()
 
 
 def next_renderer():
@@ -53,7 +88,13 @@ class Viewer:
         self.g = gallery
         self.names, self.idx = [], 0
         self.top = {}                 # name -> first visible row
-        self.cache = {}               # name -> (mtime, cols, rows, title, ansi rows, error)
+        self.cache = OrderedDict()    # recent layouts, including previously visited widths
+        self.order_version = self.directory_version = None
+        self.focus_version = None
+        self.check_names = 0
+        self.positions = {}
+        self.frame_version = None
+        self.screen = None
         self.request = None           # last focus line handled
         self.answer = None            # (token, status) to write once drawn
         self.count, self.pending = "", ""
@@ -68,6 +109,41 @@ class Viewer:
         return os.path.join(self.g, name)
 
     def poll(self):
+        # Read focus first. A writer publishes pages and order before focus. Reading them
+        # in the opposite order can reject a newly published page mid-update.
+        focus = version(self.p("focus"))
+        line = ""
+        if focus != self.focus_version:
+            self.focus_version = focus
+            if focus:
+                try:
+                    with open(self.p("focus")) as f:
+                        line = f.read().strip()
+                except FileNotFoundError:
+                    pass
+        requested, _, token = line.partition(" ")
+        self.refresh_names(requested or self.current())
+        if line and line != self.request:
+            self.request = line
+            if requested in self.positions:
+                self.idx = self.positions[requested]
+                self.top[requested] = 0
+            self.answer = (token, requested)
+
+    def refresh_names(self, target):
+        """Check order immediately. Coalesce directory churn from focus and shown."""
+        stamp = version(self.p("order"))
+        now = time.monotonic()
+        known = not target or (target in self.positions and os.path.isfile(self.p(target)))
+        if stamp == self.order_version and known:
+            if now < self.check_names:
+                return
+            self.check_names = now + POLL
+            if version(self.g) == self.directory_version:
+                return
+        self.order_version = stamp
+        self.directory_version = version(self.g)
+        self.check_names = now + POLL
         try:
             with open(self.p("order")) as f:
                 names = [n for n in f.read().split() if os.path.isfile(self.p(n))]
@@ -76,19 +152,8 @@ class Viewer:
         if names != self.names:
             cur = self.current()
             self.names = names
-            self.idx = names.index(cur) if cur in names else min(self.idx, max(0, len(names) - 1))
-        try:
-            with open(self.p("focus")) as f:
-                line = f.read().strip()
-        except FileNotFoundError:
-            line = ""
-        if line and line != self.request:
-            self.request = line
-            name, _, token = line.partition(" ")
-            if name in self.names:
-                self.idx = self.names.index(name)
-                self.top[name] = 0
-            self.answer = (token, name)
+            self.positions = {n: i for i, n in enumerate(names)}
+            self.idx = self.positions.get(cur, min(self.idx, max(0, len(names) - 1)))
 
     def current(self):
         return self.names[self.idx] if self.names else None
@@ -134,22 +199,25 @@ class Viewer:
             return True
         for name, text in (("resume", f"{self.current() or ''}\n{self.request or ''}\n"),
                            ("switch", "next\n")):
-            tmp = self.p(f".{name}.tmp")
-            with open(tmp, "w") as f:
-                f.write(text)
-            os.replace(tmp, self.p(name))
+            write(self.p(name), text)
         return False
 
     # -- drawing -----------------------------------------------------------------------
     def render(self, name, cols, rows):
         path = self.p(name)
-        mtime = os.path.getmtime(path)
-        hit = self.cache.get(name)
-        if hit and hit[:3] == (mtime, cols, rows):
-            return hit[3:]
+        stamp = version(path)
+        # Markdown flows vertically. Python renderers receive both dimensions and may
+        # depend on either, so keep their original one-layout-per-page semantics.
+        markdown = name.endswith(".md")
+        key = (name, cols if markdown else None)
+        layout = (stamp, cols, None if markdown else rows)
+        hit = self.cache.get(key)
+        if hit and hit[0] == layout:
+            self.cache.move_to_end(key)
+            return hit[1]
         title, body, err = os.path.splitext(name)[0], [], None
         try:
-            if name.endswith(".md"):
+            if markdown:
                 with open(path) as f:
                     page = mdview.pages(f.read())[0]
                 title = page[0]
@@ -166,14 +234,21 @@ class Viewer:
             for line in traceback.format_exc().splitlines():
                 y = cv.para(2, y, line, cols - 4, tk.MUTED)
             body = cv.ansi_rows()
-        self.cache[name] = (mtime, cols, rows, title, body, err)
-        return title, body, err
+        result = title, body, err
+        self.cache[key] = layout, result
+        self.cache.move_to_end(key)
+        if len(self.cache) > LAYOUTS:
+            self.cache.popitem(last=False)
+        return result
 
     def frame(self):
         cols, rows = os.get_terminal_size(sys.stdout.fileno())
+        if self.size != (cols, rows):
+            self.screen = None
         self.size = (cols, rows)
         view = max(1, rows - 1)
         name = self.current()
+        self.frame_version = version(self.p(name)) if name else None
         blank = sgr(tk.FG, tk.BG) + " " * cols + "\x1b[0m"
         if name is None:
             title, body, err = "", [], None
@@ -185,12 +260,17 @@ class Viewer:
         self.top[name] = top
         shown = body[top:top + view]
         shown += [blank] * (view - len(shown))
-        out = ["\x1b[?25l"]
-        for i, row in enumerate(shown):
-            out.append(f"\x1b[{i + 1};1H{row}")
-        out.append(f"\x1b[{rows};1H" + self.footer(cols, title, top, len(body), view))
-        sys.stdout.write("".join(out))
-        sys.stdout.flush()
+        footer = self.footer(cols, title, top, len(body), view)
+        if rows > 1:
+            shown.append(footer)
+        else:
+            shown = [footer]
+        out = [f"\x1b[{i + 1};1H{row}" for i, row in enumerate(shown)
+               if self.screen is None or self.screen[i] != row]
+        if out:
+            sys.stdout.write("\x1b[?25l" + "".join(out))
+            sys.stdout.flush()
+        self.screen = shown
         if self.answer and self.answer[1] == name:
             self.reply(self.answer[0], "ok" if err is None else f"error {err}")
             self.answer = None
@@ -199,10 +279,7 @@ class Viewer:
             self.answer = None
 
     def reply(self, token, status):
-        tmp = self.p(".shown.tmp")
-        with open(tmp, "w") as f:
-            f.write(f"{token} {status}\n")
-        os.replace(tmp, self.p("shown"))
+        write(self.p("shown"), f"{token} {status}\n")
 
     def footer(self, cols, title, top, total, view):
         n = len(self.names)
@@ -355,10 +432,8 @@ def main():
     new[6][termios.VMIN], new[6][termios.VTIME] = 1, 0
     termios.tcsetattr(fd, termios.TCSANOW, new)
 
-    wake_r, wake_w = os.pipe()
-    os.set_blocking(wake_w, False)
-    signal.set_wakeup_fd(wake_w)
-    signal.signal(signal.SIGWINCH, lambda *_: None)
+    watch = ViewerWatch(v.g)
+
     def stop(*_):
         raise KeyboardInterrupt
 
@@ -374,11 +449,9 @@ def main():
         v.apply_resume()
         v.frame()
         while True:
-            ready, _, _ = select.select([fd, wake_r], [], [], POLL)
-            redraw = False
-            if wake_r in ready:
-                os.read(wake_r, 512)
-                redraw = True
+            ready, redraw = watch.events(fd)
+            if redraw:
+                v.screen = None
             if settings.changed():
                 v.reload()
                 redraw = True
@@ -387,18 +460,16 @@ def main():
                 if not data or not v.feed(data):
                     break
                 redraw = True
-            before = (list(v.names), v.idx, v.request)
+            before = (v.names, v.idx, v.request)
             v.poll()
             cur = v.current()
-            try:
-                stale = cur is not None and v.cache.get(cur, (None,))[0] != os.path.getmtime(v.p(cur))
-            except FileNotFoundError:
-                stale = True
+            stale = cur is not None and v.frame_version != version(v.p(cur))
             if redraw or stale or before != (v.names, v.idx, v.request):
                 v.frame()
     except KeyboardInterrupt:
         pass
     finally:
+        watch.close()
         try:
             sys.stdout.write("\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?7h\x1b[0m\x1b[?1049l")
             sys.stdout.flush()

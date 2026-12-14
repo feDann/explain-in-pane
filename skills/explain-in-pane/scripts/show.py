@@ -22,10 +22,12 @@ explain pane by id, so a pane of the same name elsewhere is never touched. With 
 the agent pane's tab, it splits the agent pane to the right (half, focus stays) and starts pane.py
 there, which runs the remembered renderer's viewer and swaps it when `r` is pressed in the pane.
 
-Exit: 0 shown | 2 usage | 3 not inside a multiplexer, or cannot tell which | 4 no explain pane is open (--keys, --read)
+Exit: 0 shown | 2 usage | 3 cannot identify the agent pane | 4 no explain pane is open (--keys, --read)
       5 a page cannot be drawn (nothing shown) | 7 a multiplexer command failed
       6 the viewer did not draw within the renderer's start time (10 s, 20 s for pixel)
 """
+from collections import Counter
+from contextlib import closing
 import os
 import re
 import subprocess
@@ -37,6 +39,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import config  # noqa: E402
+from gallerywatch import GalleryWatch, write  # noqa: E402
 import mdview  # noqa: E402
 import mux as mx  # noqa: E402
 import renderer as rd  # noqa: E402
@@ -95,13 +98,6 @@ def check(items):
     return errors, warnings
 
 
-def write(path, content):
-    tmp = os.path.join(os.path.dirname(path), "." + os.path.basename(path) + ".tmp")
-    with open(tmp, "w") as f:
-        f.write(content)
-    os.replace(tmp, path)
-
-
 def pane_alive(g):
     """Whether pane.py still runs for gallery `g`: the pane is open and its pages are on show."""
     try:
@@ -151,11 +147,12 @@ def show(items, renderer, mux, me, switch=False):
     `me` is the agent's pane in `mux`. With `switch`, an open pane that runs another renderer is
     told to swap to it (`r`)."""
     g = gallery(mux, me)
-    os.makedirs(g, exist_ok=True)
-
     my_window = mux.window_of(me)
+    if my_window is None:
+        raise mx.MuxError("the agent pane is no longer in a window")
+    os.makedirs(g, exist_ok=True)
     pane = remembered(g)
-    if pane and (my_window is None or mux.window_of(pane) != my_window):
+    if pane and mux.window_of(pane) != my_window:
         pane = ""
     alive = bool(pane) and pane_alive(g)
     if pane and not alive:                # a pane that is open but not running the viewer
@@ -169,14 +166,27 @@ def show(items, renderer, mux, me, switch=False):
             order = f.read().split()
     except FileNotFoundError:
         order = []
+    known = set(order)
+    previous = len(order)
     for name, title, content, page, path in items:
         if page is None:
             with open(path) as f:
                 content = f.read()
+        elif name in known:
+            # Keep the viewer's layouts when re-showing identical Markdown. A Python
+            # drawing may depend on other inputs, so always publish it again.
+            try:
+                with open(os.path.join(g, name), "rb") as f:
+                    if f.read() == content.encode():
+                        continue
+            except FileNotFoundError:
+                pass
         write(os.path.join(g, name), content)
-        if name not in order:
+        if name not in known:
             order.append(name)
-    write(os.path.join(g, "order"), "\n".join(order) + "\n")
+            known.add(name)
+    if len(order) != previous:
+        write(os.path.join(g, "order"), "\n".join(order) + "\n")
 
     if alive and switch and on_screen(g) not in ("", renderer):
         # The viewer quits on `r`, and pane.py starts the renderer in `switch-to` instead of
@@ -184,9 +194,8 @@ def show(items, renderer, mux, me, switch=False):
         # a request it would quit in the middle of.
         write(os.path.join(g, "switch-to"), renderer + "\n")
         mux.send_keys(pane, "r")
-        until = time.time() + 5
-        while on_screen(g) != renderer and time.time() < until:
-            time.sleep(0.03)
+        with closing(GalleryWatch(g)) as watch:
+            watch.until(lambda: on_screen(g) == renderer, 5)
         try:
             os.remove(os.path.join(g, "switch-to"))   # still there: the viewer did not swap
         except FileNotFoundError:
@@ -197,20 +206,23 @@ def show(items, renderer, mux, me, switch=False):
         pane = mux.open(me, rd.pane_argv(renderer, g), "explain")
         write(os.path.join(g, "pane"), pane + "\n")
     wait = rd.start_time(renderer, on_screen(g))
-    deadline = time.time() + wait
-    while time.time() < deadline:
+
+    def reply():
         try:
             with open(os.path.join(g, "shown")) as f:
                 status = f.read().strip()
         except FileNotFoundError:
-            status = ""
+            return None
         if status.startswith(token + " "):
-            status = status[len(token) + 1:]
-            if status == "ok":
-                return 0
-            print(f"viewer: {status}", file=sys.stderr)
-            return 5
-        time.sleep(0.03)
+            return status[len(token) + 1:]
+
+    with closing(GalleryWatch(g)) as watch:
+        status = watch.until(reply, wait)
+    if status:
+        if status == "ok":
+            return 0
+        print(f"viewer: {status}", file=sys.stderr)
+        return 5
     print(f"the viewer in pane {pane} did not draw {items[0][0]} within {wait:g} s",
           file=sys.stderr)
     return 6
@@ -220,13 +232,15 @@ def where():
     """(the multiplexer, the agent's pane), or None after saying why there is no pane to draw in."""
     try:
         found = mx.detect(os.environ)
+        if found:
+            mux, pane = found
+            return mux, mux.resolve_anchor(pane)
     except mx.MuxError as e:
         print(f"{e}: answer in text, or print the drawing with show.py --plain", file=sys.stderr)
         return None
-    if found is None:
-        print(f"not inside a terminal multiplexer ({', '.join(mx.names())}): answer in text, or "
-              "print the drawing with show.py --plain", file=sys.stderr)
-    return found
+    print(f"not inside a terminal multiplexer ({', '.join(mx.names())}): answer in text, or "
+          "print the drawing with show.py --plain", file=sys.stderr)
+    return None
 
 
 def drive(keys):
@@ -237,7 +251,8 @@ def drive(keys):
     mux, me = found
     try:
         pane = remembered(gallery(mux, me))
-        if not pane or mux.window_of(pane) is None:
+        window = mux.window_of(me)
+        if not pane or window is None or mux.window_of(pane) != window:
             print("no explain pane is open: show a page first", file=sys.stderr)
             return 4
         if keys is None:
@@ -323,8 +338,8 @@ def main(argv):
         renderer = rd.DEFAULT
     else:
         rd.save(renderer)
-    titles = [t for _, t, *_ in items if t]
-    dup = sorted({t for t in titles if titles.count(t) > 1})
+    titles = Counter(t for _, t, *_ in items if t)
+    dup = sorted(t for t, count in titles.items() if count > 1)
     warnings += [f"two pages are titled {t!r}: the last one is kept" for t in dup]
     try:
         code = show(items, renderer, *found, switch)

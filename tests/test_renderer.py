@@ -8,6 +8,7 @@ import atexit
 import contextlib
 import os
 import re
+import select
 import shutil
 import sys
 import tempfile
@@ -199,6 +200,88 @@ class ViewerSide(Temp):
         self.put("b.md", "# B\n")
         self.put("order", "a.md\nb.md\n")
         return viewer.Viewer(self.gallery)
+
+    def test_markdown_reuses_widths_but_not_replaced_files_or_old_settings(self):
+        v = self.viewer()
+        path = v.p("a.md")
+        first = v.render("a.md", 80, 20)
+        v.render("a.md", 90, 20)
+        self.assertIs(v.render("a.md", 80, 40), first)
+        old = os.stat(path)
+        self.put("temp", "# C\n")
+        os.utime(v.p("temp"), ns=(old.st_atime_ns, old.st_mtime_ns))
+        os.replace(v.p("temp"), path)
+        self.assertEqual(v.render("a.md", 80, 20)[0], "C")
+        self.assertEqual(v.render("a.md", 90, 20)[0], "C")
+        v.reload()
+        self.assertFalse(v.cache)
+        for width in range(80, 80 + viewer.LAYOUTS + 2):
+            v.render("a.md", width, 20)
+        self.assertEqual(len(v.cache), viewer.LAYOUTS)
+
+    def test_python_renderers_see_each_new_height(self):
+        v = self.viewer()
+        self.put("custom.py", "from textkit import Canvas\n"
+                 "def render(cols, rows):\n    return Canvas(cols, rows)\n")
+        for height in (10, 15, 10):
+            _, body, error = v.render("custom.py", 80, height)
+            self.assertIsNone(error)
+            self.assertEqual(len(body), height)
+
+    def test_gallery_removal_restoration_and_new_focus_without_order_change(self):
+        v = self.viewer()
+        v.poll()
+        os.remove(v.p("a.md"))
+        v.poll()
+        self.assertEqual(v.current(), "b.md")
+        self.put("a.md", "# Back\n")
+        self.put("focus", "a.md again\n")
+        v.poll()
+        self.assertEqual(v.current(), "a.md")
+        self.assertEqual(v.answer, ("again", "a.md"))
+
+    def test_frame_skips_unchanged_rows_but_replies_to_each_request(self):
+        v = self.viewer()
+        self.put("a.md", "# A\nOld text\n")
+        v.poll()
+        with mock.patch.object(viewer.os, "get_terminal_size", return_value=(80, 10)), \
+                mock.patch.object(viewer.sys, "stdout") as out:
+            v.frame()
+            self.assertIn("Old text", out.write.call_args.args[0])
+            out.reset_mock()
+            self.put("focus", "a.md again\n")
+            v.poll()
+            v.frame()
+            out.write.assert_not_called()
+            self.assertEqual(self.get("shown"), "again ok\n")
+            self.put("a.md", "# A\nUpdated text\n")
+            v.frame()
+            delta = out.write.call_args.args[0]
+            self.assertIn("Updated text", delta)
+            self.assertNotIn("q quit", delta)
+
+    def test_gallery_watch_wakes_on_atomic_publish(self):
+        watch = viewer.GalleryWatch(self.gallery)
+        self.addCleanup(watch.close)
+        if watch.fd is None:
+            self.skipTest("directory notifications unavailable")
+        source = watch.queue if watch.queue is not None else watch.fd
+        viewer.write(os.path.join(self.gallery, "focus"), "a.md first\n")
+        self.assertEqual(select.select([source], [], [], 1)[0], [source])
+        self.assertEqual(watch.wait([], 0), [])
+        self.assertFalse(select.select([source], [], [], 0)[0])
+
+    def test_gallery_watch_falls_back_to_polling_and_keeps_keyboard_input(self):
+        watch = viewer.GalleryWatch(self.gallery)
+        watch.close()  # same state as no native file notification support
+        r, w = os.pipe()
+        self.addCleanup(os.close, r)
+        self.addCleanup(os.close, w)
+        os.write(w, b"q")
+        self.assertEqual(watch.wait([r], 0), [r])
+        read = mock.Mock(side_effect=[None, "ok"])
+        self.assertEqual(watch.until(read, 1), "ok")
+        self.assertIsNone(watch.until(lambda: None, 0))
 
     def test_r_outside_pane_py_only_says_so(self):
         v = self.viewer()
