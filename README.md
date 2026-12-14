@@ -16,7 +16,7 @@ It is plain instructions and Python scripts, so it is not tied to a model or to 
 
 ## Requirements
 
-- A terminal multiplexer with the agent running inside it: Rex or [herdr](https://herdr.dev), whichever you use; the skill finds out which. Another one is a small class in [`mux.py`](skills/explain-in-pane/scripts/mux.py): see [Multiplexers](#multiplexers).
+- A terminal multiplexer with the agent running inside it: Rex or [herdr](https://herdr.dev) (the terminal app or the desktop app), whichever you use; the skill finds out which. Another one is a small class in [`mux.py`](skills/explain-in-pane/scripts/mux.py): see [Multiplexers](#multiplexers).
 - An agent harness that can run shell commands, and either loads skills (a folder with a `SKILL.md`) or reads an instructions file.
 - A truecolor terminal, and Python 3.9 or newer on macOS or Linux (the viewer uses `termios`).
 
@@ -150,7 +150,7 @@ Renderers are entries in a registry, and the viewers talk to the rest only throu
 
 ## Multiplexers
 
-Rex and herdr are supported alike, and neither is the default. Each time, `show.py` works out which one the agent runs in and opens the pane with that one's commands. Usually only one of them has set its variables (`$REX_BLOCK`, `$HERDR_PANE_ID`). When both have, because one runs inside the other and its panes inherit the outer one's variables, each is asked which process its pane runs, and the one whose pane is the nearest ancestor of the agent wins. If neither can say, `show.py` exits 3 rather than guess.
+Rex and herdr are supported alike, and neither is the default. Each time, `show.py` works out which one the agent runs in and opens the pane with that one's commands. The herdr desktop app is a multiplexer of its own (`herdr-app` and `hc` instead of `herdr`). Usually only one of them has set its variables (`$REX_BLOCK`, `$HERDR_PANE_ID`, `$HC_TERMINAL_ID` for the desktop app). When both have, because one runs inside the other and its panes inherit the outer one's variables, each is asked which process its pane runs, and the one whose pane is the nearest ancestor of the agent wins. If neither can say, `show.py` exits 3 rather than guess.
 
 `show.py` reaches the multiplexer only through a `Mux` class in [`mux.py`](skills/explain-in-pane/scripts/mux.py), the way it reaches a viewer only through a renderer. A multiplexer needs a command line that can do five things, and the class wraps each one:
 

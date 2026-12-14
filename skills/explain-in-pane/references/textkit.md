@@ -15,7 +15,7 @@
 | Script | Does |
 |---|---|
 | `show.py` | Reads Markdown pages (stdin or `.md` files) or `.py` drawings, lays each out at 80, 120 and 200 columns, then hands them to the viewer. `--plain [--cols N,M]` prints them as text instead. `--keys TEXT` types into the open explain pane and `--read` prints its screen. |
-| `mux.py` | `REGISTRY`, the terminal multiplexers (Rex, herdr), none of them the default: which one holds the agent's pane, and how to open the explain pane beside it, type into it and read it. `mux.py` alone prints the name of the one this shell runs in. A new multiplexer is a class here: see its docstring. |
+| `mux.py` | `REGISTRY`, the terminal multiplexers (Rex, herdr, the herdr desktop app), none of them the default: which one holds the agent's pane, and how to open the explain pane beside it, type into it and read it. `mux.py` alone prints the name of the one this shell runs in. A new multiplexer is a class here: see its docstring. |
 | `mdview.py` | The Markdown layout engine. `mdview.py FILE.md --cols 80,120` prints the pages as plain text with their warnings. |
 | `pane.py` | What `show.py` runs in the explain pane: it starts the remembered renderer's viewer, and the next one's when `r` is pressed. |
 | `viewer.py` | The cells viewer. Draws the focused page at the pane's size until the pane is closed. |
@@ -53,7 +53,7 @@ them, press `q` and show again.
 
 ## The gallery and the pane
 
-`show.py` keys everything on the agent's pane it runs from (`$REX_BLOCK` in Rex, `$HERDR_PANE_ID` in herdr):
+`show.py` keys everything on the agent's pane it runs from (`$REX_BLOCK` in Rex, `$HERDR_PANE_ID` in herdr, `$HC_TERMINAL_ID` in the herdr desktop app):
 
 ```
 $TMPDIR/explain-in-pane/<multiplexer>-<pane id>/
@@ -225,3 +225,11 @@ herdr:
 - A pane's pty is a little shorter than the height `herdr pane layout` reports (the frame).
   The viewer asks the pty, so this only matters when reading pane rows by number.
 - `herdr pane get <id>` exits 1 with `pane_not_found` for a pane that is gone.
+
+herdr desktop app:
+
+- Terminals run in herdr-core (`hc`), and the window (`herdr-app`) shows them in panes. The pane
+  id `show.py` keeps is the terminal's address (`t1x`); the window's pane id is looked up in
+  `herdr-app ls` when a window command needs it, and a terminal no pane shows has no tab.
+- `herdr-app do pane.split` runs the viewer's argv directly, and takes focus: `open` gives it
+  back to the agent's pane with `pane.focus`.
